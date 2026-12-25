@@ -23,6 +23,8 @@ blood test
 
 To try the page, serve `build/web` with any static file server.
 
+The page floats on a pool of blood that ripples and clots as a voice speaks. It's drawn in plain WebGL 2 by [`web/pool.ts`](web/pool.ts), and browsers that can't run it get a dark red background instead.
+
 | Platform | Sound | Status |
 |---|---|---|
 | Linux x86-64 | PulseAudio or PipeWire, else ALSA | Tested |
@@ -72,4 +74,4 @@ build/lexicon cmudict.dict engine/lexicon_data.blood
 
 ## Credits
 
-Pronunciations come from the CMU Pronouncing Dictionary, under the licence in [`LICENSE-CMUDICT`](LICENSE-CMUDICT). The sound targets and timing rules started from Dennis Klatt's published work.
+Pronunciations come from the CMU Pronouncing Dictionary, under the licence in [`LICENSE-CMUDICT`](LICENSE-CMUDICT). The sound targets and timing rules started from Dennis Klatt's published work. The page is set in [Cormorant](https://github.com/CatharsisFonts/Cormorant), under the licence in [`web/fonts/LICENSE-CORMORANT`](web/fonts/LICENSE-CORMORANT).

@@ -1,4 +1,5 @@
 import { Engine, SAMPLE_RATE } from "./engine";
+import { fillPool } from "./pool";
 
 /** Seconds of sound to keep ready while playing. */
 const AHEAD = 3;
@@ -27,11 +28,17 @@ const button = find<HTMLButtonElement>("speak");
 const status = find<HTMLParagraphElement>("status");
 
 let context: AudioContext | undefined;
+let analyser: AnalyserNode | undefined;
 let stop: (() => void) | undefined;
 
 function play(engine: Engine): void {
   context ??= new AudioContext();
   const audio = context;
+  if (!analyser) {
+    analyser = new AnalyserNode(audio, { fftSize: 1024 });
+    analyser.connect(audio.destination);
+  }
+  const output = analyser;
   void audio.resume();
   const chunks = engine.speak(text.value, Number(voice.value), Number(rate.value));
   const playing = new Set<AudioBufferSourceNode>();
@@ -57,7 +64,7 @@ function play(engine: Engine): void {
       const buffer = audio.createBuffer(1, chunk.value.length, SAMPLE_RATE);
       buffer.copyToChannel(chunk.value, 0);
       const node = new AudioBufferSourceNode(audio, { buffer });
-      node.connect(audio.destination);
+      node.connect(output);
       node.onended = () => {
         playing.delete(node);
         if (finished && playing.size === 0 && stop === end) end();
@@ -103,6 +110,13 @@ async function start(): Promise<void> {
     else play(engine);
   });
   button.disabled = false;
+}
+
+try {
+  fillPool(find<HTMLCanvasElement>("pool"), form, () => analyser);
+} catch (error) {
+  // the pool is only decoration, so the page carries on without it.
+  console.error(error);
 }
 
 start().catch((error: unknown) => {
