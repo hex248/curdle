@@ -9,16 +9,11 @@ if ! command -v blood >/dev/null; then
   exit 1
 fi
 
-rm -rf build/web
-mkdir -p build/web
+mkdir -p build
 blood build curdle.cli.main --opt s --lto full -o build/curdle
 
 if command -v bun >/dev/null; then
-  blood build curdle.web --cdylib --target wasm32-unknown-unknown -o build/web/curdle.wasm
-  (cd web && bun install --frozen-lockfile --silent)
-  bun build web/index.html --outdir build/web --minify
-  cp web/fonts/LICENSE-CORMORANT build/web/
-  cp web/node_modules/three/LICENSE build/web/LICENSE-THREE
+  ./web/build.sh
 else
   echo "install bun to build the browser page too"
 fi
