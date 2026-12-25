@@ -1,0 +1,143 @@
+namespace curdle
+
+/// The commands `say` takes inside its text, such as `[[slnc 500]]` or `[[rate 220; emph +]]`.
+/// Ones that don't exist are skipped, as `say` does.
+pub fn Reader.read_commands(mut r: Reader, mut clause: Clause) {
+    let from = r.at + 2
+    let end = r.text.view_of().find(from, r.text.len(), b"]]")
+    r.at = std.num.min(end + 2, r.text.len())
+    let inside = r.text[from..end].to_vec()
+    let at: u64 = 0
+    while at < inside.len() {
+        let stop = inside.view_of().find_byte(at, inside.len(), ';')
+        r.run(inside[at..stop], mut clause)
+        at = stop + 1
+    }
+}
+
+priv fn Reader.run(mut r: Reader, command: [u8], mut clause: Clause) {
+    let at: u64 = 0
+    while at < command.len() && command[at] == ' ' { at += 1 }
+    let end = at
+    while end < command.len() && command[end] != ' ' { end += 1 }
+    let name = command[at..end]
+    while end < command.len() && command[end] == ' ' { end += 1 }
+    let given = command[end..]
+    if same_letters(name, "slnc") {
+        if amount(given) is .Some(a) { clause.silence += std.f32.clamp(a.value, 0.0, 600000.0) }
+    } else if same_letters(name, "rate") {
+        if amount(given) is .Some(a) {
+            r.delivery.words_a_minute = std.f32.clamp(a.onto(r.delivery.words_a_minute), 30.0, 900.0)
+        }
+    } else if same_letters(name, "volm") {
+        if amount(given) is .Some(a) { r.delivery.volume = std.f32.clamp(a.onto(r.delivery.volume), 0.0, 1.0) }
+    } else if same_letters(name, "pbas") {
+        // an absolute pitch is a note number, where 69 is the A at 440 Hz.
+        if amount(given) is .Some(a) {
+            let own = 69.0 + 12.0 * std.f32.log2(r.pitch / 440.0)
+            r.delivery.lift = std.f32.clamp(if a.relative { r.delivery.lift + a.value } else { a.value - own }, -36.0, 36.0)
+        }
+    } else if same_letters(name, "pmod") {
+        if amount(given) is .Some(a) { r.delivery.range = std.f32.clamp(a.onto(r.delivery.range * 50.0) / 50.0, 0.0, 3.0) }
+    } else if same_letters(name, "char") {
+        r.spell_letters = starts_with_letters(given, "ltrl")
+    } else if same_letters(name, "nmbr") {
+        r.spell_digits = starts_with_letters(given, "ltrl")
+    } else if same_letters(name, "inpt") {
+        r.phonemes = starts_with_letters(given, "phon")
+    } else if same_letters(name, "emph") {
+        r.emphasis = if given.starts_with(b"-") { 0 } else { 2 }
+    } else if same_letters(name, "rset") {
+        r.delivery = r.usual
+        r.spell_letters = false
+        r.spell_digits = false
+        r.phonemes = false
+        r.emphasis = 1
+    }
+}
+
+priv fn starts_with_letters(text: [u8], word: str) -> bool {
+    text.len() >= word.len() && same_letters(text[..word.len()], word)
+}
+
+/// A number, or a change to one if it has a sign.
+@derive(Copy)
+priv struct Amount { value: f32, relative: bool }
+
+priv fn Amount.onto(a: Amount, now: f32) -> f32 { if a.relative { now + a.value } else { a.value } }
+
+priv fn amount(text: [u8]) -> Option<Amount> {
+    let end = text.len()
+    while end > 0 && text[end - 1] == ' ' { end -= 1 }
+    if end == 0 || end > 24 { return .None }
+    let relative = text[0] == '+' || text[0] == '-'
+    let value: f32 = 0.0
+    let place: f32 = 0.0
+    let digits: u64 = 0
+    let from: u64 = if relative { 1 } else { 0 }
+    for c in text[from..end] {
+        if c == '.' && place == 0.0 {
+            place = 1.0
+        } else if is_digit(c) {
+            digits += 1
+            if place == 0.0 {
+                value = value * 10.0 + (c - '0').to_f32()
+            } else {
+                place *= 0.1
+                value += (c - '0').to_f32() * place
+            }
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 { return .None }
+    .Some(Amount { value: if text[0] == '-' { -value } else { value }, relative })
+}
+
+/// Apple's phoneme spellings, for `[[inpt PHON]]`.
+priv const APPLE_PHONEMES: [(str, u8); 43] = [
+    ("DX", DX),
+    ("AE", AE), ("EY", EY), ("AO", AO), ("AX", AX), ("IY", IY), ("EH", EH), ("IH", IH), ("AY", AY), ("IX", IX),
+    ("AA", AA), ("UW", UW), ("UH", UH), ("UX", AH), ("OW", OW), ("AW", AW), ("OY", OY), ("b", B), ("C", CH), ("d", D),
+    ("D", DH), ("f", F), ("g", G), ("h", HH), ("J", JH), ("k", K), ("l", L), ("m", M), ("n", N), ("N", NG), ("p", P),
+    ("r", R), ("s", S), ("S", SH), ("t", T), ("T", TH), ("v", V), ("w", W), ("y", Y), ("z", Z), ("Z", ZH),
+    ("ER", ER), ("%", SIL),
+]
+
+/// Reads one word of phonemes, such as `_hEH1lOW`. A stress mark comes before or after its vowel's syllable.
+pub fn Reader.read_phonemes(mut r: Reader, chunk: [u8]) {
+    r.codes.clear()
+    let level: u8 = 0
+    let at: u64 = 0
+    while at < chunk.len() {
+        let c = chunk[at]
+        if c == '1' || c == '2' {
+            // "hEH1" marks the vowel just said, and "h1EH" the one coming.
+            let last = r.codes.len()
+            if last > 0 && is_vowel(sound(r.codes[last - 1])) && stress(r.codes[last - 1]) == 0 {
+                r.codes[last - 1] = stressed(r.codes[last - 1], c - '0')
+            } else {
+                level = c - '0'
+            }
+            at += 1
+            continue
+        }
+        let size: u64 = 0
+        for (name, sound) in APPLE_PHONEMES {
+            let end = at + name.len()
+            let key: [u8] = name
+            if name.len() > size && end <= chunk.len() && chunk[at..end] == key {
+                size = name.len()
+                if sound == SIL { continue }
+                let marked = is_vowel(sound) && level > 0
+                r.codes.push(stressed(sound, if marked { level } else { 0 }))
+                if marked { level = 0 }
+                break
+            }
+        }
+        at += std.num.max(size, 1)
+    }
+    if r.codes.len() == 0 { return }
+    r.remember(b"-")
+    r.push_word(1)
+}

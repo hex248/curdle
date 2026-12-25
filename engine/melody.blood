@@ -1,0 +1,145 @@
+namespace curdle
+
+/// A pitch to pass through, in semitones from the voice's own.
+@derive(Copy)
+pub struct Point { ms: f32, tone: f32 }
+
+/// A vowel's place in a clause.
+@derive(Copy)
+priv struct Beat { ms: f32, length: f32, stress: u8, weight: u8 }
+
+/// Pitches for a clause whose phones have been timed.
+pub fn melody(clause: Clause, tune: Tune, seed: u32, mut points: Vec<Point>) {
+    points.clear()
+    let beats: Vec<Beat> = []
+    let now: f32 = 0.0
+    for p in clause.phones {
+        if is_vowel(p.sound) { beats.push(Beat { ms: now, length: p.ms, stress: p.stress, weight: p.weight }) }
+        now += p.ms
+    }
+    if beats.len() == 0 {
+        points.push(Point { ms: 0.0, tone: 0.0 })
+        return
+    }
+    if tune.is_sung() { sing(tune, beats, mut points) } else { speak(tune, clause.ending, beats, now, seed, mut points) }
+}
+
+priv fn speak(tune: Tune, ending: Ending, beats: Vec<Beat>, length: f32, seed: u32, mut points: Vec<Point>) {
+    let accents: u64 = 0
+    let last: u64 = beats.len() - 1
+    for i in 0..beats.len() {
+        if beats[i].stress == 1 && beats[i].weight > 0 {
+            accents += 1
+            last = i
+        }
+    }
+    let lively: f32 = if ending is .Exclamation { 1.35 } else { 1.0 }
+    points.push(Point { ms: 0.0, tone: 0.8 })
+    let count: u64 = 0
+    for i in 0..beats.len() {
+        let b = beats[i]
+        let along = b.ms / length
+        let floor = 0.2 - 2.4 * along
+        let accented = b.stress == 1 && b.weight > 0
+        if tune is .Singsong {
+            let tone: f32 = if i == beats.len() - 1 { if ending is .Question { 7.0 } else { -4.0 } } else if i % 2 == 0 { 4.5 } else { -1.5 }
+            points.push(Point { ms: b.ms + 0.2 * b.length, tone })
+            points.push(Point { ms: b.ms + 0.8 * b.length, tone })
+            continue
+        }
+        if tune is .Crack && i != last && chance(seed + 77, i) > 0.35 {
+            points.push(Point { ms: b.ms + 0.3 * b.length, tone: floor + 1.0 })
+            points.push(Point { ms: b.ms + 0.35 * b.length, tone: floor + 11.0 })
+            points.push(Point { ms: b.ms + 0.75 * b.length, tone: floor + 11.0 })
+            points.push(Point { ms: b.ms + 0.8 * b.length, tone: floor + 1.0 })
+            continue
+        }
+        if tune is .Swoop && accented && (i != last || !(ending is .Question)) {
+            points.push(Point { ms: b.ms - 30.0, tone: floor + 2.0 })
+            points.push(Point { ms: b.ms + 0.1 * b.length, tone: floor + 8.0 })
+            points.push(Point { ms: b.ms + b.length + 40.0, tone: floor - 4.0 })
+            if i == last {
+                points.push(Point { ms: length, tone: -7.0 })
+                break
+            }
+            continue
+        }
+        if i == last {
+            if tune is .Uptalk && !(ending is .Question) {
+                points.push(Point { ms: b.ms, tone: floor + 1.0 })
+                points.push(Point { ms: length, tone: 6.5 })
+                break
+            }
+            end(ending, b, floor, length, lively, count, mut points)
+            break
+        }
+        if accented {
+            let height: f32 = if count == 0 { 5.0 } else if count % 2 == 1 { 3.2 } else { 4.0 }
+            if b.weight == 2 { height += 3.0 }
+            height += 0.9 * chance(seed, i)
+            points.push(Point { ms: b.ms - 20.0, tone: floor + 0.45 * height * lively })
+            points.push(Point { ms: b.ms + 0.45 * b.length, tone: floor + height * lively })
+            points.push(Point { ms: b.ms + b.length + 50.0, tone: floor + 0.4 * height * lively })
+            count += 1
+        } else {
+            points.push(Point { ms: b.ms + 0.5 * b.length, tone: floor + (if count == 0 { 1.2 } else { 0.9 }) })
+        }
+    }
+}
+
+/// The last accent carries most of what the ending means.
+priv fn end(ending: Ending, b: Beat, floor: f32, length: f32, lively: f32, count: u64, mut points: Vec<Point>) {
+    let peak: f32 = if count == 0 { 4.6 } else { 3.6 }
+    if b.weight == 2 { peak += 3.0 }
+    match ending {
+        .Statement | .Exclamation => {
+            points.push(Point { ms: b.ms - 20.0, tone: floor + 0.6 * peak * lively })
+            points.push(Point { ms: b.ms + 0.25 * b.length, tone: floor + peak * lively })
+            points.push(Point { ms: b.ms + 0.95 * b.length, tone: floor - 1.8 })
+            points.push(Point { ms: length, tone: -4.8 })
+        }
+        .Question => {
+            points.push(Point { ms: b.ms, tone: floor - 0.6 })
+            points.push(Point { ms: b.ms + 0.35 * b.length, tone: floor + 0.2 })
+            points.push(Point { ms: length, tone: 8.0 })
+        }
+        .Comma => {
+            points.push(Point { ms: b.ms - 20.0, tone: floor + 0.5 * peak })
+            points.push(Point { ms: b.ms + 0.3 * b.length, tone: floor + peak })
+            points.push(Point { ms: b.ms + 0.8 * b.length, tone: floor + 0.4 })
+            points.push(Point { ms: length, tone: floor + 2.4 })
+        }
+        .Open => {
+            points.push(Point { ms: b.ms + 0.4 * b.length, tone: floor + peak })
+            points.push(Point { ms: length, tone: floor + 1.4 })
+        }
+    }
+}
+
+priv const DIRGE: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 2.0, 0.0, 0.0, -1.0, 0.0, -5.0]
+priv const LULLABY: [f32; 14] = [0.0, 0.0, 7.0, 7.0, 9.0, 9.0, 7.0, 5.0, 5.0, 4.0, 4.0, 2.0, 2.0, 0.0]
+priv const CHANT: [f32; 8] = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, -2.0, 0.0]
+
+priv const ARPEGGIO: [f32; 6] = [0.0, 4.0, 7.0, 12.0, 7.0, 4.0]
+
+/// One note of the tune for each vowel, from the start in every clause.
+priv fn sing(tune: Tune, beats: Vec<Beat>, mut points: Vec<Point>) {
+    for i in 0..beats.len() {
+        let note = match tune {
+            .Dirge => DIRGE[i % DIRGE.len()]
+            .Lullaby => LULLABY[i % LULLABY.len()]
+            .Chant => CHANT[i % CHANT.len()]
+            .Arpeggio => ARPEGGIO[i % ARPEGGIO.len()]
+            _ => 0.0
+        }
+        points.push(Point { ms: beats[i].ms, tone: note })
+        points.push(Point { ms: beats[i].ms + beats[i].length, tone: note })
+    }
+}
+
+/// A repeatable number from -1 to 1, so a sentence always sounds the same.
+@overflow(wrap)
+priv fn chance(seed: u32, i: u64) -> f32 {
+    let x = (seed ^ i.to_u32() * 2654435761) * 1597334677
+    (x ^ (x >> 15)).to_i32().to_f32() * 4.656613e-10
+}

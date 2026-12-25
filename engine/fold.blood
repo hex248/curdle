@@ -1,0 +1,80 @@
+namespace curdle
+
+/// Stand-ins for the symbols the reader knows by name, in the control characters plain text never uses.
+pub const POUND: u8 = 1
+pub const EURO: u8 = 2
+pub const YEN: u8 = 3
+pub const DEGREE: u8 = 4
+/// A dash that breaks a sentence, unlike a hyphen.
+pub const DASH: u8 = 5
+
+/// Text as ASCII: accents dropped, typographic marks simplified and anything unpronounceable turned into spaces.
+pub fn fold(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 1)
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text[at]
+        if c < 128 {
+            out.push(if c >= ' ' || c == '\n' { c } else { ' ' })
+            at += 1
+            continue
+        }
+        let size: u64 = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 }
+        let code = (c.to_u32() & (255 >> (size.to_u32() + 1)))
+        let k: u64 = 1
+        while k < size && at + k < text.len() && text[at + k] & 192 == 128 {
+            code = (code << 6) | (text[at + k].to_u32() & 63)
+            k += 1
+        }
+        at += k
+        fold_code(code, mut out)
+    }
+    out
+}
+
+priv fn push_text(mut out: Vec<u8>, text: str) {
+    for i in 0..text.len() { out.push(text.byte(i)) }
+}
+
+/// Base letters of U+00C0 to U+017F. A dot marks the ones written out in `fold_code`.
+priv const LATIN: str = "AAAAAA.CEEEEIIIIDNOOOOO.OUUUUY..aaaaaa.ceeeeiiiidnooooo.ouuuuy.yAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi..JjKkkLlLlLlLlLlNnNnNnnNnOoOoOo..RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs"
+
+priv fn fold_code(code: u32, mut out: Vec<u8>) {
+    if code >= 192 && code < 384 {
+        let letter = LATIN.byte((code - 192).to_u64())
+        if letter != '.' {
+            out.push(letter)
+            return
+        }
+    }
+    match code {
+        0x2018 | 0x2019 | 0x02bc => out.push('\'')
+        0x201c | 0x201d | 0xab | 0xbb => out.push('"')
+        0x2010 | 0x2011 | 0x2212 => out.push('-')
+        0x2013 | 0x2014 | 0x2015 => out.push(DASH)
+        0x2026 => push_text(mut out, "...")
+        0xa3 => out.push(POUND)
+        0x20ac => out.push(EURO)
+        0xa5 => out.push(YEN)
+        0xb0 => out.push(DEGREE)
+        0xd7 => push_text(mut out, " times ")
+        0xf7 => push_text(mut out, " divided by ")
+        0xb1 => push_text(mut out, " plus or minus ")
+        0xbc => push_text(mut out, " 1/4 ")
+        0xbd => push_text(mut out, " 1/2 ")
+        0xbe => push_text(mut out, " 3/4 ")
+        0xb2 => push_text(mut out, " squared ")
+        0xb3 => push_text(mut out, " cubed ")
+        0xc6 => push_text(mut out, "AE")
+        0xe6 => push_text(mut out, "ae")
+        0xdf => push_text(mut out, "ss")
+        0xde => push_text(mut out, "Th")
+        0xfe => push_text(mut out, "th")
+        0x152 => push_text(mut out, "OE")
+        0x153 => push_text(mut out, "oe")
+        0x132 => push_text(mut out, "IJ")
+        0x133 => push_text(mut out, "ij")
+        0x200b | 0x200c | 0x200d | 0xfe0f | 0xad => {}
+        _ => out.push(' ')
+    }
+}

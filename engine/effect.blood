@@ -1,0 +1,90 @@
+namespace curdle
+
+/// What an effect remembers between frames.
+pub struct EffectState {
+    priv near: [f32; 2]
+    priv far: [f32; 2]
+    priv held: f32
+    priv left: u8
+    priv phase: f32
+    priv tail: Vec<f32>
+    priv at: u64
+}
+
+pub fn EffectState.new(e: Effect) -> EffectState {
+    let length = match e {
+        .Echo { ms, .. } => (ms * 0.001 * RATE).to_u64()
+        _ => 0
+    }
+    EffectState { near: [0.0, 0.0], far: [0.0, 0.0], held: 0.0, left: 0, phase: 0.0, tail: Vec.filled(length, 0.0), at: 0 }
+}
+
+/// How long an effect keeps sounding after the voice stops, in ms.
+pub fn Effect.tail_ms(e: Effect) -> f32 {
+    match e {
+        .Echo { ms, fade } => ms * std.f32.ln(0.02) / std.f32.ln(fade)
+        _ => 0.0
+    }
+}
+
+pub fn EffectState.apply(mut s: EffectState, e: Effect, mut samples: [f32]) {
+    match e {
+        .None | .Chorus { .. } => {}
+        .Echo { fade, .. } => {
+            for x in mut samples {
+                x += s.tail[s.at] * fade
+                s.tail[s.at] = x
+                s.at += 1
+                if s.at == s.tail.len() { s.at = 0 }
+            }
+        }
+        .Ring { hz, mix } => {
+            for x in mut samples {
+                x *= 1.0 - mix + mix * std.f32.sin(std.f32.TAU * s.phase) * 1.6
+                s.advance(hz)
+            }
+        }
+        .Throb { hz, depth } => {
+            for x in mut samples {
+                x *= 1.0 - depth * (0.5 + 0.5 * std.f32.sin(std.f32.TAU * s.phase))
+                s.advance(hz)
+            }
+        }
+        .Fuzz { drive } => {
+            for x in mut samples { x = std.f32.tanh(x * drive) * 0.2 }
+        }
+        .Horn { hz, wide } => {
+            // two band-pass filters in a row, each losing nothing at `hz`.
+            let r = std.f32.exp(-std.f32.PI * wide / RATE)
+            let b = 2.0 * r * std.f32.cos(std.f32.TAU * hz / RATE)
+            let c = -r * r
+            let a = 0.5 * (1.0 - r * r)
+            for x in mut samples {
+                for k in 0..2u64 {
+                    let next = x + b * s.near[k] + c * s.far[k]
+                    let y = a * (next - s.far[k])
+                    s.far[k] = s.near[k]
+                    s.near[k] = next
+                    x = y
+                }
+                x = std.f32.tanh(x * 40.0) * 0.16
+            }
+        }
+        .Crush { hold, steps } => {
+            for x in mut samples {
+                if s.left == 0 {
+                    s.held = std.f32.round(x * steps) / steps
+                    s.left = hold
+                }
+                s.left -= 1
+                x = s.held
+            }
+        }
+    }
+}
+
+@inline
+priv fn EffectState.advance(mut s: EffectState, hz: f32) {
+    s.phase += hz / RATE
+    if s.phase >= 1.0 { s.phase -= 1.0 }
+}

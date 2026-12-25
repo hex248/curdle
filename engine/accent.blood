@@ -1,0 +1,180 @@
+namespace curdle
+
+/// How `accent` makes `sound`, starting from the American target.
+pub fn Accent.target(a: Accent, sound: u8) -> Target {
+    let t = TARGETS[sound.to_u64()]
+    match a {
+        .American => {}
+        .Southern => match sound {
+            AY => t.shape([740.0, 1300.0, 2500.0], [700.0, 1420.0, 2500.0])
+            EH => t.shape([480.0, 1950.0, 2600.0], [600.0, 1650.0, 2500.0])
+            IH => t.shape([380.0, 2050.0, 2650.0], [500.0, 1700.0, 2550.0])
+            AE => t.shape([600.0, 1850.0, 2550.0], [640.0, 1950.0, 2550.0])
+            OW => t.shape([580.0, 1350.0, 2400.0], [400.0, 1150.0, 2300.0])
+            UW => t.shape([350.0, 1650.0, 2300.0], [320.0, 1500.0, 2250.0])
+            AO => t.shape([620.0, 950.0, 2500.0], [480.0, 780.0, 2450.0])
+            _ => {}
+        }
+        .Transylvanian => match sound {
+            AE => t.shape([600.0, 1750.0, 2500.0], [600.0, 1750.0, 2500.0])
+            AH => t.shape([720.0, 1250.0, 2500.0], [720.0, 1250.0, 2500.0])
+            OW => t.shape([480.0, 850.0, 2400.0], [460.0, 830.0, 2400.0])
+            EY => t.shape([460.0, 1950.0, 2600.0], [400.0, 2050.0, 2650.0])
+            UH => t.shape([320.0, 800.0, 2250.0], [320.0, 800.0, 2250.0])
+            ER => t.shape([500.0, 1600.0, 2300.0], [500.0, 1550.0, 2100.0])
+            _ => {}
+        }
+        .British => match sound {
+            OW => t.shape([500.0, 1420.0, 2450.0], [390.0, 1050.0, 2350.0])
+            AO => t.shape([440.0, 740.0, 2500.0], [430.0, 760.0, 2500.0])
+            AA => t.shape([690.0, 1090.0, 2500.0], [680.0, 1080.0, 2500.0])
+            ER => t.shape([520.0, 1400.0, 2500.0], [520.0, 1390.0, 2500.0])
+            UW => t.shape([320.0, 1400.0, 2300.0], [300.0, 1150.0, 2250.0])
+            AE => t.shape([730.0, 1560.0, 2480.0], [740.0, 1520.0, 2480.0])
+            _ => {}
+        }
+        .Australian => match sound {
+            EY => t.shape([640.0, 1650.0, 2500.0], [380.0, 2150.0, 2700.0])
+            AY => t.shape([680.0, 1050.0, 2500.0], [400.0, 1950.0, 2600.0])
+            OW => t.shape([600.0, 1400.0, 2450.0], [370.0, 1300.0, 2350.0])
+            IY => t.shape([390.0, 1950.0, 2700.0], [280.0, 2300.0, 3000.0])
+            UW => t.shape([350.0, 1700.0, 2350.0], [310.0, 1550.0, 2300.0])
+            AW => t.shape([690.0, 1650.0, 2500.0], [450.0, 950.0, 2400.0])
+            AO => t.shape([420.0, 760.0, 2500.0], [420.0, 780.0, 2500.0])
+            AA => t.shape([740.0, 1350.0, 2500.0], [740.0, 1340.0, 2500.0])
+            ER => t.shape([460.0, 1500.0, 2450.0], [460.0, 1500.0, 2450.0])
+            AE => t.shape([610.0, 1750.0, 2500.0], [640.0, 1650.0, 2500.0])
+            _ => {}
+        }
+        .SouthAfrican => match sound {
+            OW => t.shape([560.0, 1300.0, 2450.0], [400.0, 1000.0, 2350.0])
+            AY => t.shape([720.0, 1200.0, 2500.0], [560.0, 1500.0, 2500.0])
+            AA => t.shape([640.0, 1000.0, 2500.0], [640.0, 1000.0, 2500.0])
+            AE => t.shape([590.0, 1780.0, 2500.0], [600.0, 1740.0, 2500.0])
+            EH => t.shape([480.0, 1900.0, 2600.0], [480.0, 1880.0, 2600.0])
+            AO => t.shape([420.0, 740.0, 2500.0], [420.0, 760.0, 2500.0])
+            ER => t.shape([460.0, 1520.0, 2450.0], [460.0, 1520.0, 2450.0])
+            UW => t.shape([320.0, 1500.0, 2300.0], [310.0, 1350.0, 2300.0])
+            _ => {}
+        }
+        .Irish => match sound {
+            EY => t.shape([460.0, 1980.0, 2600.0], [400.0, 2080.0, 2650.0])
+            OW => t.shape([500.0, 940.0, 2400.0], [440.0, 860.0, 2350.0])
+            AY => t.shape([640.0, 1100.0, 2500.0], [400.0, 1950.0, 2600.0])
+            AH => t.shape([540.0, 1080.0, 2450.0], [540.0, 1080.0, 2450.0])
+            AE => t.shape([720.0, 1500.0, 2480.0], [720.0, 1480.0, 2480.0])
+            _ => {}
+        }
+        .Scottish => match sound {
+            EY => t.shape([410.0, 2080.0, 2650.0], [400.0, 2100.0, 2650.0])
+            OW => t.shape([450.0, 860.0, 2400.0], [440.0, 850.0, 2400.0])
+            UW => t.shape([330.0, 1600.0, 2250.0], [320.0, 1580.0, 2250.0])
+            UH => t.shape([350.0, 1550.0, 2250.0], [350.0, 1530.0, 2250.0])
+            AE => t.shape([700.0, 1480.0, 2480.0], [700.0, 1460.0, 2480.0])
+            AW => t.shape([600.0, 1300.0, 2450.0], [360.0, 1400.0, 2300.0])
+            R => t.shape([420.0, 1300.0, 1900.0], [420.0, 1300.0, 1900.0])
+            _ => {}
+        }
+        .Indian => match sound {
+            EY => t.shape([430.0, 2050.0, 2650.0], [410.0, 2080.0, 2650.0])
+            OW => t.shape([460.0, 880.0, 2400.0], [440.0, 850.0, 2400.0])
+            AO => t.shape([620.0, 980.0, 2500.0], [620.0, 990.0, 2500.0])
+            W => t.shape([290.0, 850.0, 2200.0], [290.0, 850.0, 2200.0])
+            T | D => t.shape([220.0, 1650.0, 2250.0], [220.0, 1650.0, 2250.0])
+            _ => {}
+        }
+    }
+    t
+}
+
+priv fn Target.shape(mut t: Target, from: [f32; 3], to: [f32; 3]) {
+    t.from = from
+    t.to = to
+}
+
+/// Rewrites a clause's sounds the way `accent` says them.
+pub fn Accent.apply(a: Accent, mut phones: Vec<Phone>) {
+    if a is .Transylvanian {
+        for i in 0..phones.len() {
+            let after_vowel = i > 0 && is_vowel(phones[i - 1].sound)
+            let before_vowel = i + 1 < phones.len() && is_vowel(phones[i + 1].sound)
+            match phones[i].sound {
+                W => phones[i].sound = V
+                DH => phones[i].sound = Z
+                TH => phones[i].sound = S
+                IH => phones[i].sound = IY
+                R => if after_vowel && before_vowel { phones[i].sound = DX }
+                _ => {}
+            }
+        }
+        return
+    }
+    if a is .American | .Southern {
+        tap(mut phones)
+        return
+    }
+    if a is .Australian { tap(mut phones) }
+    if a is .Irish | .Scottish | .Indian { return }
+    drop_r(mut phones)
+}
+
+/// The "t" and "d" in "water" and "ladder" become a quick tap between vowels.
+priv fn tap(mut phones: Vec<Phone>) {
+    for i in 1..phones.len() {
+        if i + 1 >= phones.len() { break }
+        let p = phones[i]
+        if p.sound != T && p.sound != D { continue }
+        let before = phones[i - 1].sound
+        let after = phones[i + 1]
+        if (is_vowel(before) || before == R) && is_vowel(after.sound) && after.stress == 0 && !p.starts_word && !p.ends_word {
+            phones[i].sound = DX
+        }
+    }
+}
+
+/// Most of England, Australia and South Africa only say an "r" before a vowel.
+priv fn drop_r(mut phones: Vec<Phone>) {
+    let kept: Vec<Phone> = Vec.with_capacity(phones.len() + 4)
+    for i in 0..phones.len() {
+        let p = phones[i]
+        let before_vowel = i + 1 < phones.len() && is_vowel(phones[i + 1].sound)
+        if p.sound == ER {
+            if p.stress == 0 { p.sound = AX }
+            if !before_vowel {
+                kept.push(p)
+                continue
+            }
+            let ends = p.ends_word
+            p.ends_word = false
+            kept.push(p)
+            kept.push(Phone { sound: R, ends_word: ends, weight: p.weight })
+            continue
+        }
+        if p.sound == R && !before_vowel && kept.len() > 0 && !p.starts_word {
+            let last = kept.len() - 1
+            kept[last].ends_word = p.ends_word
+            match kept[last].sound {
+                // "square", "near" and "cure" keep a trace of the r.
+                EH => kept[last].sound = EA
+                IH | IY | UH | UW | AY | AW => {
+                    let ends = kept[last].ends_word
+                    kept[last].ends_word = false
+                    kept.push(Phone { sound: AX, ends_word: ends, weight: p.weight })
+                }
+                _ => {}
+            }
+            continue
+        }
+        if p.sound == AA && !(i + 1 < phones.len() && phones[i + 1].sound == R) { p.sound = OH }
+        kept.push(p)
+    }
+    phones = kept
+}
+
+/// "S" said with the tongue between the teeth.
+pub fn lisp(mut phones: Vec<Phone>) {
+    for p in mut phones {
+        if p.sound == S { p.sound = TH }
+        if p.sound == Z { p.sound = DH }
+    }
+}

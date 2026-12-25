@@ -1,0 +1,142 @@
+namespace curdle
+
+/// The sounds of `text`, with a bar after each word and the clause's ending after each clause.
+priv fn heard(text: str, accent: Accent) -> str {
+    let r = Reader.new(text, accent, Delivery { words_a_minute: 175.0 }, 110.0)
+    let clause = Clause { delivery: Delivery { words_a_minute: 175.0 } }
+    let out = ""
+    while r.next(mut clause) {
+        for p in clause.phones {
+            out.push(PHONES[p.sound.to_u64()])
+            out.push(if p.ends_word { "|" } else { " " })
+        }
+        out.push(match clause.ending {
+            .Open => "~"
+            .Comma => ","
+            .Statement => "."
+            .Question => "?"
+            .Exclamation => "!"
+        })
+    }
+    out
+}
+
+/// Checks that two texts are read out the same way.
+priv fn check_same(written: str, spoken: str) needs { std.test.Asserts } {
+    std.test.assert_eq_str(written, heard(written, .American), heard(spoken, .American))
+}
+
+test "numbers are read as words" {
+    check_same("1,234 cats", "one thousand two hundred thirty four cats")
+    check_same("3.14", "three point one four")
+    check_same("-5", "minus five")
+    check_same("007", "zero zero seven")
+    check_same("1000000", "one million")
+    check_same("10-20", "ten to twenty")
+    check_same("555-1234", "five five five one two three four")
+}
+
+test "ordinals, fractions and years" {
+    check_same("21st", "twenty first")
+    check_same("12th", "twelfth")
+    check_same("1/2", "one half")
+    check_same("3/4", "three quarters")
+    check_same("in 1984", "in nineteen eighty four")
+    check_same("in 2005", "in two thousand five")
+    check_same("in 1905", "in nineteen oh five")
+}
+
+test "money, units and times" {
+    check_same("$5.50", "five dollars and fifty cents")
+    check_same("$1", "one dollar")
+    check_same("$3 million", "three million dollars")
+    check_same("£20", "twenty pounds")
+    check_same("50%", "fifty percent")
+    check_same("5 km", "five kilometers")
+    check_same("20°C", "twenty degrees celsius")
+    check_same("3:30", "three thirty")
+    check_same("10:05", "ten oh five")
+}
+
+test "dates follow the accent" {
+    check_same("2026-12-25", "december twenty fifth twenty twenty six")
+    assert heard("25/12/2026", .British) == heard("the twenty fifth of december twenty twenty six", .British)
+}
+
+test "short forms end a sentence only when they should" {
+    check_same("Dr. Smith", "doctor smith")
+    check_same("St. John", "saint john")
+    check_same("Main St.", "main street")
+    check_same("cats, dogs, etc. are here", "cats, dogs, et cetera are here")
+}
+
+test "initials are spelled out and shouting isn't" {
+    check_same("USB", "u s b")
+    check_same("hjkl", "h j k l")
+    check_same("NASA", "nasa")
+    check_same("STOP THAT NOW", "stop that now")
+    check_same("JavaScript", "java script")
+}
+
+test "a word's sounds depend on its neighbours" {
+    assert heard("I have read it", .American).contains("R EH D|")
+    assert heard("I will read it", .American).contains("R IY D|")
+    assert heard("we record it", .American).contains("R IX K AO R D|")
+    assert heard("a record", .American).contains("R EH K ER D|")
+    assert heard("eat the apple", .American).contains("DH IY|")
+    assert heard("eat the pear", .American).contains("DH AX|")
+}
+
+test "punctuation decides how a clause ends" {
+    assert heard("Yes, no. Really? Go!", .American) == "Y EH S|,N OW|.R IH L IY|?G OW|!"
+    assert heard("Where is it?", .American).ends_with("!")
+    assert heard("", .American) == ""
+    assert heard("... --- ***", .American) == ""
+}
+
+test "marks and accents beyond ASCII" {
+    check_same("don’t", "don't")
+    check_same("café", "cafe")
+    check_same("yes — no", "yes, no")
+    assert heard("🎃", .American) == ""
+}
+
+test "commands change delivery between clauses" {
+    let r = Reader.new("one [[slnc 500; rate 300]] two [[rate +50]] three [[rset 0]] four", .American, Delivery { words_a_minute: 175.0 }, 110.0)
+    let clause = Clause { delivery: Delivery { words_a_minute: 175.0 } }
+    let rates: Vec<f32> = []
+    let silence: f32 = 0.0
+    while r.next(mut clause) {
+        if clause.phones.len() > 0 { rates.push(clause.delivery.words_a_minute) }
+        silence += clause.silence
+    }
+    assert rates == [175.0, 300.0, 350.0, 175.0]
+    assert silence == 500.0
+}
+
+test "phonemes can be written directly" {
+    assert heard("[[inpt PHON]]hEH1lOW[[inpt TEXT]] you", .American) == "HH EH L OW|~Y UW|."
+}
+
+test "unfinished and nonsense commands do no harm" {
+    for text in ["[[", "[[slnc", "[[rate x]] hi", "[[slnc -5]] hi", "]] hi", "[[]]", "[ [hi", "[[rate 999999999999]] hi"] {
+        let _ = heard(text, .American)
+    }
+    assert heard("[[nope 4]]hi", .American) == "HH AY|."
+}
+
+test "any bytes at all can be read" (seed: u64) {
+    let state = seed * 7919 + 1
+    let text: Vec<u8> = []
+    let alphabet: [u8] = "aZ 9.,-:/$%'\"[]()\n!?s0@#&"
+    for _ in 0..600 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let pick = (state >> 33) % (alphabet.len() + 2)
+        text.push(if pick < alphabet.len() { alphabet[pick] } else { (state >> 40).to_u8() })
+    }
+    let r = Reader.new(text, .British, Delivery { words_a_minute: 175.0 }, 110.0)
+    let clause = Clause { delivery: Delivery { words_a_minute: 175.0 } }
+    let clauses: u64 = 0
+    while r.next(mut clause) { clauses += 1 }
+    assert clauses <= text.len()
+}

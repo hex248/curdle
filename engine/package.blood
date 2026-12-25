@@ -1,0 +1,2 @@
+/// `curdle`: turns English text into speech with a formant synthesiser.
+Package { name: "curdle", caps: [] }

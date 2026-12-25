@@ -1,0 +1,415 @@
+namespace curdle
+
+priv const ONES: [str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+]
+priv const TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const SCALES: [str; 7] = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion"]
+priv const MONTHS: [str; 12] = [
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+]
+
+/// Longer runs of digits are read out one by one.
+priv const LONGEST_NUMBER: u64 = 18
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn number_in(digits: [u8]) -> u64 {
+    let n: u64 = 0
+    for d in digits {
+        if is_digit(d) { n = n * 10 + (d - '0').to_u64() }
+    }
+    n
+}
+
+pub fn Reader.say_number(mut r: Reader, n: u64) {
+    if n < 20 {
+        r.say(ONES[n])
+    } else if n < 100 {
+        r.say(TENS[n / 10])
+        if n % 10 > 0 { r.say(ONES[n % 10]) }
+    } else if n < 1000 {
+        r.say(ONES[n / 100])
+        r.say("hundred")
+        if n % 100 > 0 {
+            if r.is_british() { r.say("and") }
+            r.say_number(n % 100)
+        }
+    } else {
+        let scale: u64 = 0
+        let unit: u64 = 1
+        while n / unit >= 1000 {
+            unit *= 1000
+            scale += 1
+        }
+        r.say_number(n / unit)
+        r.say(SCALES[scale])
+        let rest = n % unit
+        if rest > 0 {
+            if rest < 100 && r.is_british() { r.say("and") }
+            r.say_number(rest)
+        }
+    }
+}
+
+/// "twenty first" for 21.
+pub fn Reader.say_ordinal(mut r: Reader, n: u64) {
+    let small = n % 100
+    if n >= 100 && small == 0 || n >= 1000 && n % 1000 == 0 {
+        r.say_number(n)
+        r.add_th()
+        return
+    }
+    if n >= 100 { r.say_number(n - small) }
+    if small >= 20 && small % 10 == 0 {
+        r.say(match small / 10 {
+            2 => "twentieth"
+            3 => "thirtieth"
+            4 => "fortieth"
+            5 => "fiftieth"
+            6 => "sixtieth"
+            7 => "seventieth"
+            8 => "eightieth"
+            _ => "ninetieth"
+        })
+        return
+    }
+    if small > 20 { r.say(TENS[small / 10]) }
+    match if small > 20 { small % 10 } else { small } {
+        1 => r.say("first")
+        2 => r.say("second")
+        3 => r.say("third")
+        5 => r.say("fifth")
+        8 => r.say("eighth")
+        9 => r.say("ninth")
+        12 => r.say("twelfth")
+        k => {
+            r.say(ONES[k])
+            r.add_th()
+        }
+    }
+}
+
+/// "nineteen eighty four", but "two thousand five".
+pub fn Reader.say_year(mut r: Reader, n: u64) {
+    if n % 1000 < 10 || n < 1000 {
+        r.say_number(n)
+        return
+    }
+    r.say_number(n / 100)
+    if n % 100 == 0 {
+        r.say("hundred")
+    } else {
+        if n % 100 < 10 { r.say("oh") }
+        r.say_number(n % 100)
+    }
+}
+
+pub fn Reader.say_digits(mut r: Reader, digits: [u8]) {
+    for d in digits {
+        if is_digit(d) { r.say(ONES[(d - '0').to_u64()]) }
+    }
+}
+
+/// Reads the number, amount, time or date at the start of `text`, and returns how much of it that was.
+/// `rest` is what follows the word, in case it says "million".
+pub fn Reader.read_number(mut r: Reader, text: [u8], rest: [u8]) -> u64 {
+    let at: u64 = 0
+    let coin: u8 = 0
+    if text[at] == '-' || text[at] == '+' {
+        r.say(if text[at] == '-' { "minus" } else { "plus" })
+        at += 1
+    }
+    if is_coin(text[at]) {
+        coin = text[at]
+        at += 1
+    }
+    let start = at
+    let commas = false
+    while at < text.len() && (is_digit(text[at]) || text[at] == ',' && at + 3 < text.len() && is_digit(text[at + 1]) && is_digit(text[at + 3])) {
+        if text[at] == ',' { commas = true }
+        at += 1
+    }
+    let whole = text[start..at]
+    let next: u8 = if at < text.len() { text[at] } else { 0 }
+    let after: u8 = if at + 1 < text.len() { text[at + 1] } else { 0 }
+
+    if coin == 0 && !commas {
+        if next == ':' && is_digit(after) { return r.read_time(text, start, at) }
+        if next == '-' && is_digit(after) || next == '/' && is_digit(after) {
+            let end = r.read_date_or_run(text, start, at)
+            if end > 0 { return end }
+        }
+    }
+    if whole.len() == 0 {
+        r.say("zero")
+    } else if whole.len() > LONGEST_NUMBER || whole.len() > 1 && whole[0] == '0' {
+        r.say_digits(whole)
+    } else {
+        let n = number_in(whole)
+        if coin == 0 && at + 1 < text.len() && is_ordinal(n, text[at..]) {
+            r.say_ordinal(n)
+            return at + 2
+        }
+        let year = coin == 0 && !commas && whole.len() == 4 && n >= 1100 && n < 2100 && !(next == '.' && is_digit(after))
+        if year && next == 's' && at + 1 == text.len() {
+            r.say_decade(n)
+            return at + 1
+        }
+        if coin == 0 && whole.len() == 2 && next == 's' && at + 1 == text.len() && n % 10 == 0 && n >= 20 {
+            r.say(TENS[n / 10])
+            r.add_s()
+            return at + 1
+        }
+        if year { r.say_year(n) } else { r.say_number(n) }
+    }
+
+    let cents: u64 = 0
+    if next == '.' && is_digit(after) {
+        let from = at + 1
+        at = from
+        while at < text.len() && is_digit(text[at]) { at += 1 }
+        if coin != 0 && at - from == 2 {
+            cents = number_in(text[from..at])
+        } else {
+            r.say("point")
+            r.say_digits(text[from..at])
+            // versions like 1.2.3 carry on.
+            while at + 1 < text.len() && text[at] == '.' && is_digit(text[at + 1]) {
+                at += 1
+                r.say("point")
+                let part = at
+                while at < text.len() && is_digit(text[at]) { at += 1 }
+                r.say_digits(text[part..at])
+            }
+        }
+    }
+    if coin != 0 {
+        r.say_money(coin, number_in(whole), cents, text[at..], rest)
+        if at < text.len() && text[at..].len() == 1 { return at + 1 }
+        return at
+    }
+    at + r.read_unit(text[at..], number_in(whole) == 1 && next != '.')
+}
+
+@inline
+priv fn is_coin(c: u8) -> bool { c == '$' || c == POUND || c == EURO || c == YEN }
+
+priv fn is_ordinal(n: u64, tail: [u8]) -> bool {
+    if tail.len() < 2 || tail.len() > 2 && is_letter(tail[2]) { return false }
+    let teen = n % 100 > 10 && n % 100 < 14
+    let want: [u8] = if teen {
+        b"th"
+    } else {
+        match n % 10 {
+            1 => b"st"
+            2 => b"nd"
+            3 => b"rd"
+            _ => b"th"
+        }
+    }
+    (tail[0] | 32) == want[0] && (tail[1] | 32) == want[1]
+}
+
+priv fn Reader.say_decade(mut r: Reader, n: u64) {
+    let tens = n % 100 / 10
+    if n % 10 != 0 || tens == 0 {
+        r.say_year(n)
+    } else {
+        r.say_number(n / 100)
+        r.say(if tens == 1 { "ten" } else { TENS[tens] })
+    }
+    r.add_s()
+}
+
+priv fn Reader.read_time(mut r: Reader, text: [u8], start: u64, colon: u64) -> u64 {
+    r.say_number(number_in(text[start..colon]))
+    let at = colon
+    let parts: u64 = 0
+    while at + 1 < text.len() && text[at] == ':' && is_digit(text[at + 1]) {
+        at += 1
+        let from = at
+        while at < text.len() && is_digit(text[at]) { at += 1 }
+        let n = number_in(text[from..at])
+        if n == 0 && parts == 0 {
+            if at == text.len() && number_in(text[start..colon]) <= 12 { r.say("o'clock") }
+        } else {
+            if n < 10 { r.say("oh") }
+            r.say_number(n)
+        }
+        parts += 1
+    }
+    at
+}
+
+/// Dates, fractions, ranges and phone numbers. Returns 0 if it's none of those.
+priv fn Reader.read_date_or_run(mut r: Reader, text: [u8], start: u64, first_end: u64) -> u64 {
+    let mark = text[first_end]
+    let ends: [u64; 4] = [first_end, 0, 0, 0]
+    let parts: u64 = 1
+    let at = first_end
+    while parts < 4 && at + 1 < text.len() && text[at] == mark && is_digit(text[at + 1]) {
+        at += 1
+        while at < text.len() && is_digit(text[at]) { at += 1 }
+        ends[parts] = at
+        parts += 1
+    }
+    let a = text[start..first_end]
+    let b = text[first_end + 1..ends[1]]
+    if parts == 2 && mark == '/' {
+        let top = number_in(a)
+        let under = number_in(b)
+        if under == 0 || under > 100 || a.len() > 3 { return 0 }
+        r.say_number(top)
+        if under == 2 {
+            r.say(if top == 1 { "half" } else { "halves" })
+        } else if under == 4 {
+            r.say(if top == 1 { "quarter" } else { "quarters" })
+        } else {
+            r.say_ordinal(under)
+            if top != 1 { r.add_s() }
+        }
+        return at
+    }
+    if parts == 2 && !(a.len() == 3 && b.len() == 4) {
+        if a.len() > LONGEST_NUMBER || b.len() > LONGEST_NUMBER { return 0 }
+        let years = a.len() == 4 && b.len() == 4
+        for (k, part) in [(0u64, a), (1, b)] {
+            if k == 1 { r.say("to") }
+            if years { r.say_year(number_in(part)) } else { r.say_number(number_in(part)) }
+        }
+        return at
+    }
+    if parts == 3 {
+        let c = text[ends[1] + 1..ends[2]]
+        if a.len() == 4 && b.len() <= 2 && c.len() <= 2 && r.say_date(number_in(c), number_in(b), number_in(a)) { return at }
+        if mark == '/' && c.len() == 4 {
+            let (day, month) = if r.accent.is_american() { (number_in(b), number_in(a)) } else { (number_in(a), number_in(b)) }
+            if r.say_date(day, month, number_in(c)) { return at }
+        }
+    }
+    let from = start
+    for k in 0..parts {
+        r.say_digits(text[from..ends[k]])
+        from = ends[k] + 1
+    }
+    at
+}
+
+priv fn Reader.say_date(mut r: Reader, day: u64, month: u64, year: u64) -> bool {
+    if month == 0 || month > 12 || day == 0 || day > 31 { return false }
+    if r.accent.is_american() {
+        r.say(MONTHS[month - 1])
+        r.say_ordinal(day)
+    } else {
+        r.say("the")
+        r.say_ordinal(day)
+        r.say("of")
+        r.say(MONTHS[month - 1])
+    }
+    r.say_year(year)
+    true
+}
+
+priv fn Reader.say_money(mut r: Reader, coin: u8, whole: u64, cents: u64, tail: [u8], rest: [u8]) {
+    let big = if tail.len() == 1 {
+        match tail[0] | 32 {
+            'k' => "thousand"
+            'm' => "million"
+            'b' => "billion"
+            _ => ""
+        }
+    } else {
+        ""
+    }
+    if big.len() > 0 { r.say(big) }
+    if big.len() == 0 && tail.len() == 0 {
+        for scale in SCALES[1..] {
+            if starts_with_word(rest, scale) {
+                r.say(scale)
+                r.skip_word()
+                break
+            }
+        }
+    }
+    let one = whole == 1 && big.len() == 0
+    r.say(match coin {
+        POUND => if one { "pound" } else { "pounds" }
+        EURO => if one { "euro" } else { "euros" }
+        YEN => "yen"
+        _ => if one { "dollar" } else { "dollars" }
+    })
+    if cents > 0 {
+        r.say("and")
+        r.say_number(cents)
+        if coin == POUND { r.say("pence") } else { r.say(if cents == 1 { "cent" } else { "cents" }) }
+    }
+}
+
+/// What a unit is called, for one and for many.
+priv const UNITS: [(str, str, str); 34] = [
+    ("%", "percent", "percent"),
+    ("km", "kilometer", "kilometers"),
+    ("m", "meter", "meters"),
+    ("cm", "centimeter", "centimeters"),
+    ("mm", "millimeter", "millimeters"),
+    ("kg", "kilogram", "kilograms"),
+    ("g", "gram", "grams"),
+    ("mg", "milligram", "milligrams"),
+    ("lb", "pound", "pounds"),
+    ("lbs", "pound", "pounds"),
+    ("oz", "ounce", "ounces"),
+    ("ft", "foot", "feet"),
+    ("mi", "mile", "miles"),
+    ("mph", "mile an hour", "miles an hour"),
+    ("l", "liter", "liters"),
+    ("ml", "milliliter", "milliliters"),
+    ("s", "second", "seconds"),
+    ("ms", "millisecond", "milliseconds"),
+    ("min", "minute", "minutes"),
+    ("h", "hour", "hours"),
+    ("hr", "hour", "hours"),
+    ("hrs", "hour", "hours"),
+    ("hz", "hertz", "hertz"),
+    ("khz", "kilohertz", "kilohertz"),
+    ("mhz", "megahertz", "megahertz"),
+    ("ghz", "gigahertz", "gigahertz"),
+    ("kb", "kilobyte", "kilobytes"),
+    ("mb", "megabyte", "megabytes"),
+    ("gb", "gigabyte", "gigabytes"),
+    ("tb", "terabyte", "terabytes"),
+    ("kw", "kilowatt", "kilowatts"),
+    ("w", "watt", "watts"),
+    ("v", "volt", "volts"),
+    ("x", "times", "times"),
+]
+
+/// Reads a unit stuck to a number, or the next word if that's one. Returns how much of `tail` it used.
+priv fn Reader.read_unit(mut r: Reader, tail: [u8], one: bool) -> u64 {
+    if tail.len() > 0 && tail[0] == DEGREE {
+        r.say(if one { "degree" } else { "degrees" })
+        if tail.len() == 2 && (tail[1] == 'C' || tail[1] == 'F') {
+            r.say(if tail[1] == 'C' { "celsius" } else { "fahrenheit" })
+            return 2
+        }
+        return 1
+    }
+    let next = tail
+    if tail.len() == 0 { next = r.peek_word() }
+    if next.len() == 0 || next.len() > 3 { return 0 }
+    // on its own, a short word like "m" or "s" is more likely to be something else.
+    if tail.len() == 0 && next.len() < 2 && next[0] != '%' { return 0 }
+    for (short, single, many) in UNITS {
+        if !same_letters(next, short) { continue }
+        for word in (if one { single } else { many }).split(" ") { r.say(word) }
+        if tail.len() == 0 {
+            r.skip_word()
+            return 0
+        }
+        return tail.len()
+    }
+    0
+}

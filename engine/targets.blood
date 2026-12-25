@@ -1,0 +1,136 @@
+namespace curdle
+
+/// What the mouth aims for during a sound, for an adult male voice.
+///
+/// Frequencies are in Hz, times in ms and levels in dB, where 60 is a full vowel and 0 is silence. The numbers start
+/// from Klatt's 1980 synthesiser and his 1979 duration rules.
+@derive(Copy)
+pub struct Target {
+    /// The first three formants, where they glide to, and their widths.
+    from: [f32; 3]
+    to: [f32; 3] = [0.0, 0.0, 0.0]
+    wide: [f32; 3]
+    voice: f32 = 0.0
+    breath: f32 = 0.0
+    hiss: f32 = 0.0
+    hiss_at: [f32; 2] = [4000.0, 7000.0]
+    hiss_wide: [f32; 2] = [1000.0, 1500.0]
+    hiss_mix: f32 = 0.5
+    hiss_flat: f32 = 0.0
+    /// Where the nose cancels sound. Zero keeps the nose shut.
+    gap_at: f32 = 0.0
+    /// The higher rank of two neighbours decides where the formants meet. `pull` is how far it lets them move
+    /// towards the other sound, and the glide takes `inside` ms of the winner and `outside` ms of the other.
+    rank: u8
+    pull: [f32; 3] = [0.5, 0.5, 0.5]
+    inside: f32 = 20.0
+    outside: f32 = 40.0
+    /// Usual and shortest lengths.
+    ms: f32
+    least: f32
+}
+
+priv const VOWEL_RANK: u8 = 2
+
+priv const SILENCE: Target = Target { from: [500.0, 1500.0, 2500.0], wide: [120.0, 120.0, 200.0], rank: 0, ms: 60.0, least: 20.0 }
+
+priv fn vowel(f1: f32, f2: f32, f3: f32, w1: f32, w2: f32, w3: f32, ms: f32, least: f32) -> Target {
+    Target { from: [f1, f2, f3], wide: [w1, w2, w3], voice: 60.0, rank: VOWEL_RANK, inside: 40.0, outside: 40.0, ms, least }
+}
+
+priv fn glide(from: [f32; 3], to: [f32; 3], wide: [f32; 3], ms: f32, least: f32) -> Target {
+    Target { from, to, wide, voice: 60.0, rank: VOWEL_RANK, inside: 40.0, outside: 40.0, ms, least }
+}
+
+priv fn nasal(f1: f32, f2: f32, f3: f32, gap_at: f32, pull: f32, ms: f32, least: f32) -> Target {
+    Target { from: [f1, f2, f3], wide: [60.0, 170.0, 250.0], voice: 53.0, gap_at, rank: 20, pull: [0.3, pull, 0.4], inside: 8.0, outside: 50.0, ms, least }
+}
+
+priv fn closure(f2: f32, f3: f32, pull: f32, voice: f32, ms: f32, least: f32) -> Target {
+    Target { from: [220.0, f2, f3], wide: [90.0, 200.0, 300.0], voice, rank: 26, pull: [0.2, pull, 0.4], inside: 10.0, outside: 45.0, ms, least }
+}
+
+/// Indexed by phone.
+pub const TARGETS: [Target; 45] = [
+    SILENCE,
+    // aa ae ah ao aw ay eh er
+    vowel(720.0, 1038.4, 2500.0, 110.0, 70.0, 160.0, 240.0, 113.0),
+    glide([650.0, 1700.0, 2430.0], [680.0, 1580.0, 2450.0], [70.0, 110.0, 220.0], 230.0, 80.0),
+    vowel(630.0, 1210.0, 2550.0, 70.4, 60.0, 140.0, 140.0, 60.0),
+    vowel(600.0, 940.0, 2520.0, 90.0, 90.0, 100.0, 240.0, 100.0),
+    glide([700.0, 1270.0, 2500.0], [430.0, 920.0, 2350.0], [90.0, 70.0, 140.0], 260.0, 100.0),
+    glide([791.0, 1180.0, 2520.0], [390.0, 1950.0, 2600.0], [90.0, 70.0, 180.0], 250.0, 150.0),
+    vowel(550.0, 1760.0, 2520.0, 63.0, 90.0, 200.0, 132.0, 70.0),
+    vowel(470.0, 1300.0, 1620.0, 80.0, 60.0, 110.0, 180.0, 90.4),
+    // ey ih iy ow oy uh uw
+    glide([480.0, 1880.0, 2550.0], [320.0, 2180.0, 2750.0], [65.0, 100.0, 200.0], 190.0, 100.0),
+    vowel(410.0, 1920.0, 2904.1, 50.0, 100.0, 160.0, 135.0, 40.0),
+    glide([300.0, 2180.0, 2960.0], [316.4, 2250.0, 3390.0], [50.0, 150.0, 300.0], 155.0, 55.0),
+    glide([540.0, 1050.0, 2350.0], [400.0, 830.0, 2300.0], [75.0, 70.0, 90.0], 220.0, 80.0),
+    glide([540.0, 900.0, 2400.0], [360.0, 1900.0, 2200.0], [70.4, 60.0, 150.0], 280.0, 150.0),
+    vowel(450.0, 1080.0, 2350.0, 70.0, 90.0, 100.0, 160.0, 60.0),
+    glide([340.0, 1150.0, 2250.0], [310.0, 950.0, 2250.0], [60.0, 90.0, 140.0], 210.0, 70.0),
+    // ax ix oh ea
+    vowel(520.0, 1400.0, 2500.0, 80.0, 80.0, 132.0, 90.0, 45.0),
+    vowel(420.0, 1780.0, 2550.0, 60.0, 90.0, 160.0, 90.0, 37.0),
+    vowel(620.0, 930.0, 2500.0, 90.0, 70.4, 120.0, 150.0, 61.6),
+    vowel(560.0, 1750.0, 2500.0, 70.0, 90.0, 180.0, 230.0, 113.0),
+    // b ch d dh f g hh jh
+    closure(950.0, 2200.0, 0.75, 43.0, 85.0, 60.0),
+    closure(1850.0, 2700.0, 0.28, 0.0, 79.1, 53.0),
+    closure(1800.0, 2700.0, 0.43, 40.0, 75.0, 47.0),
+    Target { from: [270.0, 1400.0, 2540.0], wide: [70.0, 120.0, 200.0], voice: 50.0, hiss: 30.0, hiss_at: [5500.0, 7500.0], hiss_wide: [2500.0, 2500.0], rank: 18, pull: [0.3, 0.45, 0.4], inside: 15.0, outside: 40.0, ms: 50.0, least: 30.0 },
+    Target { from: [300.0, 1050.0, 2150.0], wide: [200.0, 150.0, 200.0], hiss: 41.0, hiss_at: [2034.0, 8814.0], hiss_wide: [2000.0, 3500.0], hiss_mix: 0.75, rank: 18, pull: [0.18, 0.7, 0.4], inside: 17.6, outside: 45.0, ms: 100.0, least: 80.0 },
+    closure(2300.0, 2500.0, 0.75, 40.0, 80.0, 60.0),
+    Target { from: [500.0, 1500.0, 2500.0], wide: [250.0, 140.0, 200.0], breath: 51.0, rank: 1, inside: 25.0, outside: 25.0, ms: 80.0, least: 40.0 },
+    closure(1850.0, 2700.0, 0.4, 40.0, 70.0, 50.0),
+    // k l m n ng p r s sh
+    closure(2024.0, 2500.0, 0.75, 0.0, 80.0, 60.0),
+    Target { from: [340.0, 1050.0, 2800.0], wide: [60.0, 100.0, 250.0], voice: 56.0, rank: 11, pull: [0.3, 0.3, 0.3], inside: 30.0, outside: 45.0, ms: 80.0, least: 40.0 },
+    nasal(290.0, 1243.0, 2150.0, 450.0, 0.75, 70.0, 60.0),
+    nasal(290.0, 1600.0, 2550.0, 480.0, 0.45, 65.0, 50.0),
+    nasal(290.0, 2150.0, 2700.0, 520.0, 0.6, 95.0, 60.0),
+    closure(950.0, 2200.0, 0.63, 0.0, 90.0, 50.0),
+    Target { from: [330.0, 1130.0, 1550.0], wide: [70.0, 90.0, 110.0], voice: 56.0, rank: 11, pull: [0.3, 0.3, 0.25], inside: 30.0, outside: 55.0, ms: 80.0, least: 35.0 },
+    Target { from: [339.0, 1700.0, 2600.0], wide: [200.0, 100.0, 200.0], hiss: 50.0, hiss_at: [5200.0, 7600.0], hiss_wide: [1300.0, 2034.0], hiss_mix: 0.6, rank: 19, pull: [0.3, 0.42, 0.4], inside: 20.0, outside: 40.0, ms: 105.0, least: 60.0 },
+    Target { from: [264.0, 1850.0, 2600.0], wide: [200.0, 100.0, 250.0], hiss: 52.0, hiss_at: [2700.0, 4600.0], hiss_wide: [500.0, 1408.0], hiss_mix: 0.45, rank: 19, pull: [0.3, 0.35, 0.4], inside: 20.0, outside: 45.0, ms: 105.0, least: 80.0 },
+    // t th v w y z zh dx
+    closure(1800.0, 2700.0, 0.31, 0.0, 75.0, 50.0),
+    Target { from: [300.0, 1582.0, 2540.0], wide: [200.0, 120.0, 200.0], hiss: 39.0, hiss_at: [5500.0, 7800.0], hiss_wide: [3000.0, 3000.0], hiss_mix: 0.6, rank: 18, pull: [0.3, 0.45, 0.4], inside: 20.0, outside: 40.0, ms: 90.0, least: 60.0 },
+    Target { from: [260.0, 1050.0, 2150.0], wide: [70.0, 120.0, 180.0], voice: 49.0, hiss: 32.0, hiss_at: [1800.0, 7800.0], hiss_wide: [2000.0, 3500.0], hiss_mix: 0.7, rank: 18, pull: [0.3, 0.7, 0.4], inside: 15.0, outside: 45.0, ms: 60.0, least: 40.0 },
+    Target { from: [290.0, 640.0, 2200.0], wide: [60.0, 80.0, 90.0], voice: 52.0, rank: 10, pull: [0.2, 0.2, 0.4], inside: 30.0, outside: 55.0, ms: 80.0, least: 50.0 },
+    Target { from: [270.0, 1936.0, 3000.0], wide: [50.0, 180.0, 350.0], voice: 55.0, rank: 10, pull: [0.2, 0.2, 0.3], inside: 30.0, outside: 55.0, ms: 80.0, least: 40.0 },
+    Target { from: [260.0, 1700.0, 2600.0], wide: [70.0, 100.0, 200.0], voice: 47.0, hiss: 43.0, hiss_at: [5200.0, 7600.0], hiss_wide: [1300.0, 1800.0], hiss_mix: 0.6, rank: 19, pull: [0.42, 0.42, 0.4], inside: 15.0, outside: 40.0, ms: 75.0, least: 40.0 },
+    Target { from: [270.0, 1850.0, 3319.9], wide: [70.0, 113.0, 250.0], voice: 45.0, hiss: 44.0, hiss_at: [2376.0, 4600.0], hiss_wide: [500.0, 1600.0], hiss_mix: 0.45, rank: 19, pull: [0.3, 0.35, 0.4], inside: 15.0, outside: 45.0, ms: 70.0, least: 40.0 },
+    Target { from: [330.0, 1700.0, 2600.0], wide: [90.0, 132.0, 250.0], voice: 48.0, rank: 15, pull: [0.4, 0.5, 0.5], inside: 8.0, outside: 25.0, ms: 24.0, least: 20.0 },
+]
+
+/// The noise as a closed mouth lets go.
+@derive(Copy)
+pub struct Burst {
+    hiss: f32
+    at: [f32; 2]
+    wide: [f32; 2]
+    mix: f32
+    ms: f32
+    /// How long breath follows before a stressed vowel starts, and before a weak one.
+    breath_ms: f32 = 0.0
+    weak_breath_ms: f32 = 0.0
+}
+
+/// The burst of a stop or an affricate. A back-of-the-mouth burst follows the second formant around it, so `f2` is
+/// that formant where the mouth opens.
+pub fn burst_of(phone: u8, f2: f32) -> Option<Burst> {
+    let back = std.f32.max(f2, 1000.0)
+    match phone {
+        P => .Some(Burst { hiss: 45.0, at: [900.0, 4000.0], wide: [1200.0, 3520.0], mix: 0.38, ms: 7.0, breath_ms: 45.0, weak_breath_ms: 18.0 })
+        T => .Some(Burst { hiss: 52.0, at: [4200.0, 6500.0], wide: [1300.0, 2000.0], mix: 0.5, ms: 14.0, breath_ms: 48.0, weak_breath_ms: 20.0 })
+        K => .Some(Burst { hiss: 52.0, at: [back, 4200.0], wide: [395.5, 1500.0], mix: 0.25, ms: 20.0, breath_ms: 48.0, weak_breath_ms: 28.1 })
+        B => .Some(Burst { hiss: 42.0, at: [900.0, 3520.0], wide: [1200.0, 4000.0], mix: 0.4, ms: 6.0 })
+        D => .Some(Burst { hiss: 47.0, at: [4000.0, 6000.0], wide: [1300.0, 2260.0], mix: 0.4, ms: 9.0 })
+        G => .Some(Burst { hiss: 47.0, at: [back, 4200.0], wide: [350.0, 1500.0], mix: 0.2, ms: 14.0 })
+        CH => .Some(Burst { hiss: 53.0, at: [2800.0, 4600.0], wide: [600.0, 1600.0], mix: 0.5, ms: 75.0 })
+        JH => .Some(Burst { hiss: 48.0, at: [2700.0, 5198.0], wide: [600.0, 1600.0], mix: 0.45, ms: 45.0 })
+        _ => .None
+    }
+}

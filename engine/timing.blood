@@ -1,0 +1,113 @@
+namespace curdle
+
+/// How fast the rules below talk with no scaling, measured over ordinary prose with its pauses.
+priv const NATURAL_WORDS_A_MINUTE: f32 = 175.0
+
+/// How much longer than usual everything takes at a speed.
+pub fn slowness(words_a_minute: f32) -> f32 {
+    NATURAL_WORDS_A_MINUTE / std.f32.clamp(words_a_minute, 30.0, 900.0)
+}
+
+priv fn is_voiceless_stop(s: u8) -> bool { s == P || s == T || s == K || s == CH }
+priv fn is_voiced_stop(s: u8) -> bool { s == B || s == D || s == G || s == JH }
+priv fn is_voiced_hiss(s: u8) -> bool { s == V || s == DH || s == Z || s == ZH }
+priv fn is_nasal(s: u8) -> bool { s == M || s == N || s == NG }
+priv fn is_smooth(s: u8) -> bool { is_nasal(s) || s == L || s == R || s == W || s == Y }
+
+/// Gives every sound a length, following Klatt's 1979 rules for American English.
+pub fn time_phones(mut phones: Vec<Phone>, slow: f32) {
+    let n = phones.len()
+    let start: u64 = 0
+    while start < n {
+        let end = start
+        while end + 1 < n && !phones[end].ends_word { end += 1 }
+        time_word(mut phones, start, end + 1, slow)
+        start = end + 1
+    }
+}
+
+priv fn time_word(mut phones: Vec<Phone>, from: u64, to: u64, slow: f32) {
+    let vowels: u64 = 0
+    let last_vowel = from
+    for i in from..to {
+        if is_vowel(phones[i].sound) {
+            vowels += 1
+            last_vowel = i
+        }
+    }
+    let final_word = to == phones.len()
+    for i in from..to {
+        let p = phones[i]
+        let t = TARGETS[p.sound.to_u64()]
+        let least = t.least
+        let share: f32 = 1.0
+        if is_vowel(p.sound) {
+            let closing = final_word && i == last_vowel
+            share *= if closing { 1.35 } else { 0.65 }
+            if i != last_vowel { share *= 0.85 }
+            if vowels > 1 { share *= 0.82 }
+            if p.stress == 0 {
+                least *= 0.6
+                share *= if i == last_vowel || i == from { 0.75 } else { 0.6 }
+            }
+            if p.weight == 2 { share *= 1.4 }
+            if p.weight == 0 { share *= 0.8 }
+            let next = if i + 1 < to { phones[i + 1].sound } else { SIL }
+            let room: f32 = if next == SIL {
+                1.15
+            } else if is_vowel(next) {
+                1.15
+            } else if is_voiceless_stop(next) {
+                0.72
+            } else if is_voiced_hiss(next) {
+                1.45
+            } else if is_voiced_stop(next) {
+                1.2
+            } else if is_nasal(next) {
+                0.88
+            } else {
+                1.0
+            }
+            share *= if closing { room } else { 0.7 * room + 0.3 }
+        } else {
+            let coda = i > last_vowel
+            if final_word && coda { share *= if is_smooth(p.sound) { 1.4 } else { 1.15 } }
+            if i != from { share *= 0.88 }
+            if p.weight == 0 { share *= 0.8 }
+            let weak = if coda { phones[last_vowel].stress == 0 } else { next_vowel_stress(phones, i, to) == 0 }
+            if weak {
+                least *= 0.75
+                share *= 0.75
+            }
+            let after = i + 1 < to && !is_vowel(phones[i + 1].sound)
+            let before = i > from && !is_vowel(phones[i - 1].sound)
+            if after && before {
+                share *= 0.55
+                least *= 0.7
+            } else if after || before {
+                share *= 0.75
+                least *= 0.85
+            }
+        }
+        phones[i].ms = (least + std.f32.max(t.ms - least, 0.0) * share) * slow
+    }
+}
+
+pub fn next_vowel_stress(phones: Vec<Phone>, at: u64, to: u64) -> u8 {
+    for i in at..to {
+        if is_vowel(phones[i].sound) { return phones[i].stress }
+    }
+    0
+}
+
+/// How long a metronome's vowels last, in ms.
+priv const EVEN_MS: f32 = 95.0
+
+/// Gives timed phones a voice's own rhythm.
+pub fn keep_time(mut phones: Vec<Phone>, slow: f32, drawl: f32, even: f32) {
+    for p in mut phones {
+        if !is_vowel(p.sound) { continue }
+        if p.stress > 0 && p.weight > 0 { p.ms *= drawl }
+        p.ms += (EVEN_MS * slow - p.ms) * even
+    }
+}

@@ -1,0 +1,48 @@
+namespace curdle
+
+/// How the voice behaves at the end of a clause.
+@derive(Copy, Eq)
+pub enum Ending {
+    /// The sentence carries on after a break the listener shouldn't notice.
+    Open
+    Comma
+    Statement
+    Question
+    Exclamation
+}
+
+/// One sound in a clause.
+@derive(Copy)
+pub struct Phone {
+    sound: u8
+    /// 0 none, 1 primary, 2 secondary.
+    stress: u8 = 0
+    starts_word: bool = false
+    ends_word: bool = false
+    /// 0 for a small word like "of", 1 for any other, 2 for an emphasised one.
+    weight: u8 = 1
+    ms: f32 = 0.0
+}
+
+/// Delivery that embedded commands can change between clauses.
+@derive(Copy)
+pub struct Delivery {
+    /// Words a minute.
+    words_a_minute: f32
+    volume: f32 = 1.0
+    /// Semitones to move the voice by.
+    lift: f32 = 0.0
+    /// How lively the melody is, where 1 is the voice's own.
+    range: f32 = 1.0
+}
+
+/// A run of speech between two pauses.
+pub struct Clause {
+    phones: Vec<Phone> = []
+    ending: Ending = .Statement
+    /// Silence afterwards at normal speed, in ms.
+    pause: f32 = 0.0
+    /// Silence asked for by `[[slnc]]`, which speed doesn't change.
+    silence: f32 = 0.0
+    delivery: Delivery
+}

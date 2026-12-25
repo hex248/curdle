@@ -1,0 +1,25 @@
+namespace curdle
+
+priv fn sounds(word: str) -> str {
+    let codes: Vec<u8> = []
+    pronounce(word, mut codes)
+    std.text.join(["${PHONES[sound(c).to_u64()]}${stress(c)}" for c in codes], " ")
+}
+
+test "words match the dictionary" {
+    assert sounds("hello") == "HH0 AH0 L0 OW1"
+    assert sounds("colonel") == "K0 ER1 N0 AH0 L0"
+    assert sounds("though") == "DH0 OW1"
+    assert sounds("tough") == "T0 AH1 F0"
+    assert sounds("yacht") == "Y0 AA1 T0"
+}
+
+test "possessives build on the word" {
+    assert sounds("cat's") == "K0 AE1 T0 S0"
+    assert sounds("judge's").ends_with("IH0 Z0")
+}
+
+test "made-up words still get sounds" {
+    assert sounds("blorptastic").starts_with("B0 L0")
+    assert sounds("zzz").len() > 0
+}

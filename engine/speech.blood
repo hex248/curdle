@@ -1,0 +1,45 @@
+namespace curdle
+
+/// A text being spoken by a voice, a clause at a time.
+pub struct Speech {
+    priv reader: Reader
+    priv speaker: Speaker
+    priv clause: Clause
+    priv done: bool
+}
+
+/// Speaks `text`, which is UTF-8, at `words_a_minute`.
+pub fn Speech.new(text: [u8], voice: Voice, words_a_minute: f32) -> Speech {
+    let delivery = Delivery { words_a_minute }
+    Speech {
+        reader: Reader.new(text, voice.accent, delivery, voice.timbre.pitch)
+        speaker: Speaker.new(voice.accent, voice.timbre)
+        clause: Clause { delivery }
+        done: false
+    }
+}
+
+/// Appends the next clause to `out` as 22,050 samples a second. Returns false once there's nothing left to say.
+pub fn Speech.next(mut s: Speech, mut out: Vec<i16>) -> bool {
+    if s.done { return false }
+    if s.reader.next(mut s.clause) {
+        s.speaker.say(mut s.clause, mut out)
+    } else {
+        s.speaker.finish(mut out)
+        s.done = true
+    }
+    true
+}
+
+/// The voice called `name`, whatever its capitals.
+pub fn voice_named(name: str) -> Option<Voice> {
+    for v in VOICES {
+        if v.name.len() != name.len() { continue }
+        let same = true
+        for i in 0..name.len() {
+            if v.name.byte(i) | 32 != name.byte(i) | 32 { same = false }
+        }
+        if same { return .Some(v.clone()) }
+    }
+    .None
+}

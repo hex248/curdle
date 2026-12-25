@@ -1,0 +1,575 @@
+namespace curdle
+
+/// Silence after each kind of break, in ms at normal speed.
+priv const COMMA_PAUSE: f32 = 170.0
+priv const SENTENCE_PAUSE: f32 = 380.0
+priv const PARAGRAPH_PAUSE: f32 = 650.0
+
+/// A clause this long looks for somewhere to breathe, and this much longer stops looking.
+priv const LONG_CLAUSE: u64 = 9
+priv const LONGEST_CLAUSE: u64 = 22
+
+/// Turns text into clauses, a clause at a time.
+pub struct Reader {
+    priv text: Vec<u8>
+    priv at: u64
+    accent: Accent
+    priv usual: Delivery
+    priv delivery: Delivery
+    /// The voice's own pitch, for `[[pbas]]`.
+    priv pitch: f32
+    priv phones: Vec<Phone>
+    priv words: u64
+    priv last_word: Vec<u8>
+    priv codes: Vec<u8>
+    priv lower: Vec<u8>
+    /// This sentence opened with a word like "what".
+    priv asking: bool
+    priv sentence_words: u64
+    priv spell_letters: bool
+    priv spell_digits: bool
+    priv phonemes: bool
+    /// Weight for the next word: 1 leaves it alone.
+    priv emphasis: u8
+}
+
+pub fn Reader.new(text: [u8], accent: Accent, delivery: Delivery, pitch: f32) -> Reader {
+    Reader {
+        text: fold(text)
+        at: 0
+        accent
+        usual: delivery
+        delivery
+        pitch
+        phones: []
+        words: 0
+        last_word: []
+        codes: []
+        lower: []
+        asking: false
+        sentence_words: 0
+        spell_letters: false
+        spell_digits: false
+        phonemes: false
+        emphasis: 1
+    }
+}
+
+pub fn Reader.is_british(r: Reader) -> bool { !r.accent.is_american() }
+
+@inline
+priv fn is_letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+@inline
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+@inline
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' }
+
+priv fn same_letters(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let c = if is_upper(a[i]) { a[i] | 32 } else { a[i] }
+        if c != b.byte(i) { return false }
+    }
+    true
+}
+
+priv fn starts_with_word(text: [u8], word: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() && text[from] == ' ' { from += 1 }
+    let end = from + word.len()
+    from > 0 && end <= text.len() && same_letters(text[from..end], word) && (end == text.len() || !is_letter(text[end]))
+}
+
+/// Reads up to the next pause into `clause`. Returns false once there's no text left.
+pub fn Reader.next(mut r: Reader, mut clause: Clause) -> bool {
+    r.phones.clear()
+    r.words = 0
+    clause.pause = 0.0
+    clause.silence = 0.0
+    clause.delivery = r.delivery
+    let found = r.read_clause(mut clause)
+    clause.phones.clear()
+    clause.phones.append_copy(r.phones)
+    found
+}
+
+priv fn Reader.close(mut r: Reader, mut clause: Clause, ending: Ending, pause: f32) {
+    clause.ending = if ending is .Question && r.asking { .Exclamation } else { ending }
+    clause.pause = pause
+    if ending is .Statement | .Question | .Exclamation {
+        r.asking = false
+        r.sentence_words = 0
+        r.last_word.clear()
+    }
+}
+
+priv fn Reader.read_clause(mut r: Reader, mut clause: Clause) -> bool {
+    loop {
+        let lines = r.skip_space()
+        if r.at >= r.text.len() {
+            r.close(mut clause, .Statement, 0.0)
+            return r.phones.len() > 0
+        }
+        if lines > 1 && r.phones.len() > 0 {
+            r.close(mut clause, .Statement, PARAGRAPH_PAUSE)
+            return true
+        }
+        if r.text[r.at] == '[' && r.at + 1 < r.text.len() && r.text[r.at + 1] == '[' {
+            // commands take effect between clauses, so finish this one first.
+            if r.phones.len() > 0 {
+                r.close(mut clause, .Open, 0.0)
+                return true
+            }
+            r.read_commands(mut clause)
+            clause.delivery = r.delivery
+            if clause.silence > 0.0 { return true }
+            continue
+        }
+        if r.words >= LONG_CLAUSE && r.may_breathe() {
+            r.close(mut clause, .Open, if r.words >= LONGEST_CLAUSE { 60.0 } else { 30.0 })
+            return true
+        }
+        if r.read_chunk(mut clause) { return true }
+    }
+}
+
+/// Returns how many line breaks it passed.
+priv fn Reader.skip_space(mut r: Reader) -> u64 {
+    let lines: u64 = 0
+    while r.at < r.text.len() && is_space(r.text[r.at]) {
+        if r.text[r.at] == '\n' { lines += 1 }
+        r.at += 1
+    }
+    lines
+}
+
+/// Whether the next word is a good place to break a long clause.
+priv fn Reader.may_breathe(r: Reader) -> bool {
+    if r.words >= LONGEST_CLAUSE { return true }
+    let word = r.peek_word()
+    if word.len() == 0 || word.len() > 8 || !listed(JOINING, word) { return false }
+    // breaking just before the end leaves a stub.
+    let spaces: u64 = 0
+    for i in r.at..r.text.len() {
+        let c = r.text[i]
+        if c == '.' || c == ',' || c == '?' || c == '!' || c == ';' || c == ':' { break }
+        if c == ' ' { spaces += 1 }
+        if spaces >= 4 { return true }
+    }
+    false
+}
+
+/// The next run of letters or the next symbol, skipping spaces.
+pub fn Reader.peek_word(r: Reader) -> [u8] from { r } {
+    let from = r.at
+    while from < r.text.len() && r.text[from] == ' ' { from += 1 }
+    let end = from
+    while end < r.text.len() && is_letter(r.text[end]) { end += 1 }
+    if end == from && end < r.text.len() && r.text[end] == '%' { end += 1 }
+    r.text[from..end]
+}
+
+pub fn Reader.skip_word(mut r: Reader) {
+    while r.at < r.text.len() && r.text[r.at] == ' ' { r.at += 1 }
+    while r.at < r.text.len() && !is_space(r.text[r.at]) && (is_letter(r.text[r.at]) || r.text[r.at] == '%') { r.at += 1 }
+}
+
+/// Reads one run of text without spaces. Returns true if it ended the clause.
+priv fn Reader.read_chunk(mut r: Reader, mut clause: Clause) -> bool {
+    let from = r.at
+    let end = from
+    while end < r.text.len() && !is_space(r.text[end]) && r.text[end] != DASH && !(r.text[end] == '[' && end > from) { end += 1 }
+    if end == from {
+        // a dash, or a bracket that isn't a command.
+        r.at += 1
+        if r.text[from] == DASH && r.phones.len() > 0 {
+            if from > 0 && end + 1 < r.text.len() && is_digit(r.text[from - 1]) && is_digit(r.text[from + 1]) {
+                r.say("to")
+                return false
+            }
+            r.close(mut clause, .Comma, COMMA_PAUSE)
+            return true
+        }
+        return false
+    }
+    r.at = end
+    let chunk = r.text[from..end].to_vec()
+    if r.phonemes {
+        r.read_phonemes(chunk)
+        return false
+    }
+
+    let start: u64 = 0
+    while start < chunk.len() && is_opening(chunk[start]) { start += 1 }
+    if start > 0 && chunk[start - 1] == '(' && r.phones.len() > 0 {
+        r.at = from + start
+        r.close(mut clause, .Comma, COMMA_PAUSE)
+        return true
+    }
+    let stop = chunk.len()
+    while stop > start && is_closing(chunk[stop - 1]) { stop -= 1 }
+    let core = chunk[start..stop]
+    if core.len() > 0 {
+        let dotted = stop < chunk.len() && chunk[stop] == '.'
+        if dotted && r.read_abbreviation(core) {
+            // the dot belongs to the word, unless something after it says otherwise.
+            stop += 1
+            if stop == chunk.len() && !r.sentence_starts() { return false }
+            if stop == chunk.len() && !ends_sentences(core) { return false }
+            if stop == chunk.len() {
+                r.close(mut clause, .Statement, SENTENCE_PAUSE)
+                return true
+            }
+        } else if !dotted && r.read_abbreviation(core) {
+        } else {
+            r.read_core(core)
+        }
+    } else if chunk.len() == start && start == 1 && (chunk[0] == '-' || chunk[0] == '*') {
+        // a bullet, or a dash with spaces around it.
+        if chunk[0] == '-' && r.phones.len() > 0 {
+            r.close(mut clause, .Comma, COMMA_PAUSE)
+            return true
+        }
+    }
+    if r.phones.len() == 0 { return false }
+    r.read_ending(chunk[stop..], mut clause)
+}
+
+@inline
+priv fn is_opening(c: u8) -> bool { c == '"' || c == '\'' || c == '(' || c == '[' || c == '{' || c == '*' || c == '_' || c == '`' || c == '<' }
+
+@inline
+priv fn is_closing(c: u8) -> bool {
+    c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')' || c == ']' || c == '}' || c == '"' || c == '\'' || c == '*' || c == '_' || c == '`' || c == '>'
+}
+
+/// Whether what follows looks like a new sentence.
+priv fn Reader.sentence_starts(r: Reader) -> bool {
+    for i in r.at..r.text.len() {
+        let c = r.text[i]
+        if is_space(c) || is_opening(c) { continue }
+        return is_upper(c) || is_digit(c)
+    }
+    true
+}
+
+priv fn Reader.read_ending(mut r: Reader, marks: [u8], mut clause: Clause) -> bool {
+    let ending: Option<Ending> = .None
+    let pause = SENTENCE_PAUSE
+    for m in marks {
+        match m {
+            '?' => ending = .Some(.Question)
+            '!' => if !(ending is .Some(.Question)) { ending = .Some(.Exclamation) }
+            '.' => if ending is .None { ending = .Some(.Statement) }
+            ',' | ';' | ':' | ')' => if ending is .None {
+                ending = .Some(.Comma)
+                pause = if m == ',' || m == ')' { COMMA_PAUSE } else { COMMA_PAUSE * 1.4 }
+            }
+            _ => {}
+        }
+    }
+    let .Some(e) = ending else { return false }
+    r.close(mut clause, e, pause)
+    true
+}
+
+/// Short forms, what they stand for, and whether one can end a sentence.
+priv const SHORT: [(str, str, bool); 44] = [
+    ("mr", "mister", false), ("mrs", "missus", false), ("ms", "miz", false), ("dr", "doctor", false),
+    ("prof", "professor", false), ("rev", "reverend", false), ("gen", "general", false), ("sgt", "sergeant", false),
+    ("capt", "captain", false), ("lt", "lieutenant", false), ("col", "colonel", false), ("sen", "senator", false),
+    ("gov", "governor", false), ("jr", "junior", true), ("sr", "senior", true), ("vs", "versus", false),
+    ("etc", "et cetera", true), ("e.g", "for example", false), ("i.e", "that is", false), ("inc", "incorporated", true),
+    ("ltd", "limited", true), ("co", "company", true), ("corp", "corporation", true), ("dept", "department", false),
+    ("approx", "approximately", false), ("est", "established", false), ("ave", "avenue", true), ("blvd", "boulevard", true),
+    ("rd", "road", true), ("mt", "mount", false), ("ft", "fort", false), ("jan", "january", false),
+    ("feb", "february", false), ("mar", "march", false), ("apr", "april", false), ("aug", "august", false),
+    ("sept", "september", false), ("sep", "september", false), ("oct", "october", false), ("nov", "november", false),
+    ("dec", "december", false), ("fig", "figure", false), ("vol", "volume", false), ("tel", "telephone", false),
+]
+
+/// Short forms that are common without their dot.
+priv const DOTLESS: str = " mr mrs ms dr vs etc jr sr "
+
+priv fn ends_sentences(core: [u8]) -> bool {
+    for (short, _, ends) in SHORT {
+        if same_letters(core, short) { return ends }
+    }
+    core.len() > 1 && core[1] == '.'
+}
+
+/// Says a short form in full. Returns false if `core` isn't one.
+priv fn Reader.read_abbreviation(mut r: Reader, core: [u8]) -> bool {
+    let dotted = r.at > 0 && r.text[r.at - 1] == '.'
+    if core.len() == 1 && dotted && is_upper(core[0]) && r.words > 0 && r.sentence_starts() && r.at < r.text.len() {
+        r.say_letter(core[0])
+        return true
+    }
+    if same_letters(core, "st") && (dotted || is_upper(core[0])) {
+        // "St. John" but "Main St."
+        let named = r.last_word.len() > 0 && !listed(SMALL, r.last_word)
+        r.say(if named { "street" } else { "saint" })
+        return true
+    }
+    if same_letters(core, "no") && dotted && is_digit(r.next_visible()) {
+        r.say("number")
+        return true
+    }
+    for (short, long, _) in SHORT {
+        if !same_letters(core, short) { continue }
+        if !dotted && !(core.len() <= 3 && listed(DOTLESS, short) && !is_upper(core[core.len() - 1])) { return false }
+        for word in long.split(" ") { r.say(word) }
+        return true
+    }
+    // initials, like U.S. or a.m.
+    if core.len() < 3 || core.len() % 2 == 0 { return false }
+    for i in 0..core.len() {
+        if i % 2 == 0 && !is_letter(core[i]) || i % 2 == 1 && core[i] != '.' { return false }
+    }
+    for i in 0..core.len() {
+        if i % 2 == 0 { r.say_letter(core[i]) }
+    }
+    true
+}
+
+priv fn Reader.next_visible(r: Reader) -> u8 {
+    for i in r.at..r.text.len() {
+        if !is_space(r.text[i]) { return r.text[i] }
+    }
+    0
+}
+
+/// Says a run of text with no spaces or outer punctuation, piece by piece.
+priv fn Reader.read_core(mut r: Reader, core: [u8]) {
+    let at: u64 = 0
+    if core.len() > 8 && (core.starts_with(b"https://") || core.starts_with(b"http://")) {
+        at = core.find(0, core.len(), b"//") + 2
+    }
+    while at < core.len() {
+        let c = core[at]
+        let next: u8 = if at + 1 < core.len() { core[at + 1] } else { 0 }
+        if is_letter(c) {
+            let end = at + 1
+            while end < core.len() && (is_letter(core[end]) || core[end] == '\'') && !hump(core, end) { end += 1 }
+            r.read_letters(core[at..end], end - at == core.len())
+            at = end
+        } else if is_digit(c) || (is_coin(c) || c == '.') && is_digit(next) || (c == '-' || c == '+') && at == 0 && (is_digit(next) || is_coin(next)) {
+            if r.spell_digits && is_digit(c) {
+                r.say_digits(core[at..at + 1])
+                at += 1
+            } else {
+                let rest = r.text[r.at..std.num.min(r.at + 16, r.text.len())].to_vec()
+                at += r.read_number(core[at..], rest)
+            }
+        } else {
+            match c {
+                '&' => r.say("and")
+                '@' => r.say("at")
+                '+' => r.say("plus")
+                '=' => r.say("equals")
+                '%' => r.say("percent")
+                '#' => r.say(if is_digit(next) { "number" } else { "hash" })
+                '/' => if at + 1 < core.len() { r.say("slash") }
+                '.' => if is_letter(next) || is_digit(next) { r.say("dot") }
+                DEGREE => r.say("degrees")
+                '~' => if is_digit(next) { r.say("about") }
+                _ => {}
+            }
+            at += 1
+        }
+    }
+}
+
+/// Whether a capital at `at` starts a new word, as in "JavaScript".
+priv fn hump(core: [u8], at: u64) -> bool {
+    is_upper(core[at]) && !is_upper(core[at - 1]) && core[at - 1] != '\''
+}
+
+/// Short capitals that are words, not initials.
+priv const CAPITAL_WORDS: str = " nasa nato aids laser ram rom pin sim gif unesco unicef fifa opec covid scuba asap yolo jpeg wasp the and not all you for are but can now new no yes stop go do to be of in is it on or so we my me he if at by up out off get let see who how why one two big old hot end war free sale open wait what when this that with from have more must only very never here help love good warning danger "
+
+priv fn has_vowel(word: [u8]) -> bool {
+    for c in word {
+        match c | 32 {
+            'a' | 'e' | 'i' | 'o' | 'u' | 'y' => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Says a run of letters, spelling it out if it's initials.
+priv fn Reader.read_letters(mut r: Reader, letters: [u8], alone: bool) {
+    r.lower.clear()
+    let capitals: u64 = 0
+    for c in letters {
+        if is_upper(c) { capitals += 1 }
+        r.lower.push(if is_upper(c) { c | 32 } else { c })
+    }
+    while r.lower.len() > 1 && r.lower[r.lower.len() - 1] == '\'' && r.lower[r.lower.len() - 2] != 's' { r.lower.truncate(r.lower.len() - 1) }
+    let word = r.lower.clone()
+    let n = word.len()
+    if r.spell_letters {
+        for c in word { r.say_letter(c) }
+        return
+    }
+    if n == 1 {
+        if word == b"a" && alone && !is_upper(letters[0]) || word == b"a" && alone && r.sentence_words == 0 { r.say_word(word) } else { r.say_letter(word[0]) }
+        return
+    }
+    // "PCs" and "GPU's"
+    let tail: u64 = if capitals > 1 && capitals + 1 == n && word[n - 1] == 's' { 1 } else if n > 3 && capitals + 2 == n && word[n - 2] == '\'' { 2 } else { 0 }
+    let stem = word[..n - tail]
+    let shouting = r.is_shouting()
+    let initials = capitals == stem.len() && stem.len() <= 5 && !listed(CAPITAL_WORDS, stem) && (stem.len() <= 3 && !shouting || !has_vowel(stem))
+    let unsayable = !has_vowel(stem) && !is_known(stem) && stem.len() <= 5
+    if initials || unsayable && !is_murmur(stem) {
+        for c in stem { r.say_letter(c) }
+        if tail > 0 { r.add_s() }
+        return
+    }
+    if n > LONGEST_WORD {
+        for from in 0..(n + LONGEST_WORD - 1) / LONGEST_WORD {
+            r.say_word(word[from * LONGEST_WORD..std.num.min(n, (from + 1) * LONGEST_WORD)])
+        }
+        return
+    }
+    r.say_word(word)
+}
+
+priv fn is_murmur(word: [u8]) -> bool { listed(" hm hmm hmmm mm mmm shh sh psst brr nth ", word) }
+
+/// Whether the words around this one are in capitals too, which makes it a word and not initials.
+priv fn Reader.is_shouting(r: Reader) -> bool {
+    let next = r.peek_word()
+    if next.len() < 2 { return false }
+    for c in next {
+        if !is_upper(c) { return false }
+    }
+    true
+}
+
+/// Letter names, except "w", which the word list has.
+priv const LETTER_NAMES: [str; 26] = [
+    "EY1", "B IY1", "S IY1", "D IY1", "IY1", "EH1 F", "JH IY1", "EY1 CH", "AY1", "JH EY1", "K EY1", "EH1 L", "EH1 M",
+    "EH1 N", "OW1", "P IY1", "K Y UW1", "AA1 R", "EH1 S", "T IY1", "Y UW1", "V IY1", "D AH1 B AH0 L Y UW0", "EH1 K S",
+    "W AY1", "Z IY1",
+]
+
+priv fn Reader.say_letter(mut r: Reader, letter: u8) {
+    r.codes.clear()
+    if !is_letter(letter) { return }
+    if (letter | 32) == 'z' && r.is_british() {
+        push_codes("Z EH1 D", mut r.codes)
+    } else {
+        push_codes(LETTER_NAMES[((letter | 32) - 'a').to_u64()], mut r.codes)
+    }
+    r.remember(b"-")
+    r.push_word(1)
+}
+
+/// Says a lower-case word.
+pub fn Reader.say(mut r: Reader, word: str) {
+    let bytes: [u8] = word
+    r.say_word(bytes)
+}
+
+priv fn Reader.say_word(mut r: Reader, word: [u8]) {
+    if word.len() == 0 { return }
+    r.codes.clear()
+    let small = listed(SMALL, word)
+    let weak = false
+    if small && r.emphasis == 1 && r.words > 0 || word == b"a" || word == b"the" {
+        for (spelling, sounds) in WEAK {
+            let key: [u8] = spelling
+            if key == word {
+                push_codes(sounds, mut r.codes)
+                weak = true
+                break
+            }
+        }
+    }
+    if !weak { look_up(word, r.last_word, mut r.codes) }
+    if !r.accent.is_american() { broaden(word, mut r.codes) }
+    // "the apple" and "to eat" take a fuller vowel.
+    if weak && word == b"the" && r.before_vowel() { r.codes[r.codes.len() - 1] = IY }
+    if weak && word == b"to" && r.before_vowel() { r.codes[r.codes.len() - 1] = UW }
+    if r.sentence_words == 0 { r.asking = listed(ASKING, word) }
+    r.remember(word)
+    r.push_word(if small { 0 } else { 1 })
+}
+
+/// Swaps in the vowels Britain spells the same but says differently.
+priv fn broaden(word: [u8], mut codes: Vec<u8>) {
+    if listed(BROAD_A, word) {
+        for c in mut codes {
+            if sound(c) == AE {
+                c = stressed(AA, stress(c))
+                break
+            }
+        }
+        guard_long_ah(mut codes)
+    } else if listed(LONG_AH, word) {
+        guard_long_ah(mut codes)
+    }
+}
+
+// `Accent.apply` rounds a bare "ah" and leaves one before an "r" long, then drops the r. so an r keeps it long.
+priv fn guard_long_ah(mut codes: Vec<u8>) {
+    let out: Vec<u8> = []
+    for i in 0..codes.len() {
+        out.push(codes[i])
+        if sound(codes[i]) == AA && !(i + 1 < codes.len() && sound(codes[i + 1]) == R) { out.push(R) }
+    }
+    codes = out
+}
+
+priv fn Reader.before_vowel(r: Reader) -> bool {
+    match r.next_visible() | 32 {
+        'a' | 'e' | 'i' | 'o' => true
+        _ => false
+    }
+}
+
+pub fn Reader.remember(mut r: Reader, word: [u8]) {
+    r.last_word.clear()
+    for c in word { r.last_word.push(c) }
+    r.words += 1
+    r.sentence_words += 1
+}
+
+/// Moves the sounds in `codes` into the clause as one word.
+pub fn Reader.push_word(mut r: Reader, weight: u8) {
+    let heavy = if r.emphasis == 1 { weight } else { r.emphasis }
+    r.emphasis = 1
+    let count = r.codes.len()
+    for i in 0..count {
+        let code = r.codes[i]
+        let sound = match code {
+            AH => AX
+            IH => IX
+            _ => sound(code)
+        }
+        r.phones.push(Phone { sound, stress: stress(code), starts_word: i == 0, ends_word: i + 1 == count, weight: heavy })
+    }
+}
+
+/// Adds an ending to the last word.
+priv fn Reader.extend(mut r: Reader, sounds: Vec<u8>) {
+    if r.phones.len() == 0 { return }
+    let last = r.phones.len() - 1
+    r.phones[last].ends_word = false
+    let weight = r.phones[last].weight
+    for i in 0..sounds.len() {
+        r.phones.push(Phone { sound: sounds[i], ends_word: i + 1 == sounds.len(), weight })
+    }
+}
+
+pub fn Reader.add_th(mut r: Reader) { r.extend([TH]) }
+
+pub fn Reader.add_s(mut r: Reader) {
+    if r.phones.len() == 0 { return }
+    let end: Vec<u8> = [r.phones[r.phones.len() - 1].sound]
+    plural(mut end)
+    r.extend([sound(end[i]) for i in 1..end.len()])
+}

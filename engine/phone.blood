@@ -1,0 +1,86 @@
+namespace curdle
+
+/// Speech sounds, numbered so a phone and its stress fit in one byte. Vowels come first.
+pub const PHONES: [str; 45] = [
+    "_",
+    "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
+    "AX", "IX", "OH", "EA",
+    "B", "CH", "D", "DH", "F", "G", "HH", "JH", "K", "L", "M", "N", "NG", "P", "R", "S", "SH", "T", "TH", "V", "W",
+    "Y", "Z", "ZH", "DX",
+]
+
+pub const SIL: u8 = 0
+pub const AA: u8 = 1
+pub const AE: u8 = 2
+pub const AH: u8 = 3
+pub const AO: u8 = 4
+pub const AW: u8 = 5
+pub const AY: u8 = 6
+pub const EH: u8 = 7
+pub const ER: u8 = 8
+pub const EY: u8 = 9
+pub const IH: u8 = 10
+pub const IY: u8 = 11
+pub const OW: u8 = 12
+pub const OY: u8 = 13
+pub const UH: u8 = 14
+pub const UW: u8 = 15
+/// The weak vowel in "about".
+pub const AX: u8 = 16
+/// The weak vowel in "roses".
+pub const IX: u8 = 17
+/// The short rounded vowel in a British "lot".
+pub const OH: u8 = 18
+/// The long vowel in a British "square".
+pub const EA: u8 = 19
+pub const B: u8 = 20
+pub const CH: u8 = 21
+pub const D: u8 = 22
+pub const DH: u8 = 23
+pub const F: u8 = 24
+pub const G: u8 = 25
+pub const HH: u8 = 26
+pub const JH: u8 = 27
+pub const K: u8 = 28
+pub const L: u8 = 29
+pub const M: u8 = 30
+pub const N: u8 = 31
+pub const NG: u8 = 32
+pub const P: u8 = 33
+pub const R: u8 = 34
+pub const S: u8 = 35
+pub const SH: u8 = 36
+pub const T: u8 = 37
+pub const TH: u8 = 38
+pub const V: u8 = 39
+pub const W: u8 = 40
+pub const Y: u8 = 41
+pub const Z: u8 = 42
+pub const ZH: u8 = 43
+/// The tapped "t" in an American "water".
+pub const DX: u8 = 44
+
+pub const PHONE_COUNT: u64 = 45
+
+/// The low bits of a coded phone hold the sound, and the top two its stress: 0 none, 1 primary, 2 secondary.
+pub const PHONE_MASK: u8 = 63
+
+@inline
+pub fn sound(code: u8) -> u8 { code & PHONE_MASK }
+
+@inline
+pub fn stress(code: u8) -> u8 { code >> 6 }
+
+@inline
+pub fn stressed(phone: u8, level: u8) -> u8 { phone | (level << 6) }
+
+@inline
+pub fn is_vowel(phone: u8) -> bool { phone >= AA && phone <= EA }
+
+/// The phone called `name`, such as "AA", or `SIL` if there isn't one.
+pub fn phone_named(name: str) -> u8 {
+    for i in 1..PHONE_COUNT {
+        if PHONES[i] == name { return i.to_u8() }
+    }
+    SIL
+}

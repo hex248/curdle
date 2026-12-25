@@ -1,0 +1,278 @@
+namespace curdle
+
+pub const FRAME_MS: f32 = FRAME.to_f32() * 1000.0 / RATE
+
+/// The formants above the third barely move, so each voice keeps them in one place.
+priv const UPPER_AT: [f32; 4] = [3400.0, 4350.0, 5400.0, 6500.0]
+priv const UPPER_WIDE: [f32; 4] = [160.0, 200.0, 280.0, 400.0]
+priv const HIGHEST: f32 = 10400.0
+priv const NOSE_AT: f32 = 270.0
+priv const NOSE_WIDE: f32 = 100.0
+/// How far a fully open nose moves its gap, in Hz.
+priv const NOSE_OPEN: f32 = 260.0
+/// The formants of "uh", which `Timbre.reach` measures from.
+priv const NEUTRAL: [f32; 3] = [520.0, 1450.0, 2500.0]
+
+/// A stretch of a clause with one target. A stop makes several: closed, released, then breath.
+@derive(Copy)
+priv struct Piece {
+    target: Target
+    end: [f32; 3]
+    ms: f32
+    /// Whether loudness jumps at its edges, as it does around a closed mouth.
+    sudden: bool = false
+    /// The formants where it meets its neighbours, less its own, and how long each takes to fade.
+    left: [f32; 3] = [0.0, 0.0, 0.0]
+    right: [f32; 3] = [0.0, 0.0, 0.0]
+    left_ms: f32 = 1.0
+    right_ms: f32 = 1.0
+    /// Levels as amplitudes.
+    voice: f32 = 0.0
+    breath: f32 = 0.0
+    hiss: f32 = 0.0
+}
+
+/// A clause ready to render, one frame at a time.
+pub struct Score {
+    priv pieces: Vec<Piece>
+    priv points: Vec<Point>
+    priv at: u64
+    priv started: f32
+    priv now: f32
+    priv point: u64
+    priv tone: f32
+    priv smooth: f32
+    priv waver: f32
+}
+
+pub fn Score.new() -> Score {
+    Score { pieces: [], points: [], at: 0, started: 0.0, now: 0.0, point: 0, tone: 0.0, smooth: 0.0, waver: 0.0 }
+}
+
+@inline
+priv fn amplitude(db: f32) -> f32 {
+    if db <= 0.0 { 0.0 } else { std.f32.exp((db - 60.0) * 0.11512925) }
+}
+
+priv fn piece(target: Target, ms: f32) -> Piece {
+    Piece { target, end: if target.to[0] > 0.0 { target.to } else { target.from }, ms }
+}
+
+/// Plans a clause whose phones have been timed.
+pub fn Score.compose(mut s: Score, clause: Clause, accent: Accent, timbre: Timbre, seed: u32) {
+    s.pieces.clear()
+    s.at = 0
+    s.started = 0.0
+    s.now = 0.5 * FRAME_MS
+    s.point = 0
+    s.pieces.push(piece(TARGETS[SIL.to_u64()], 8.0))
+    for i in 0..clause.phones.len() { s.add_phone(clause.phones, i, accent) }
+    s.pieces.push(piece(TARGETS[SIL.to_u64()], 30.0))
+    for i in 1..s.pieces.len() { join(mut s.pieces, i) }
+    for p in mut s.pieces {
+        p.voice = amplitude(p.target.voice)
+        p.breath = amplitude(p.target.breath)
+        p.hiss = amplitude(p.target.hiss)
+    }
+    melody(clause, timbre.tune, seed, mut s.points)
+    s.tone = s.points[0].tone
+    s.smooth = s.tone
+}
+
+priv fn Score.add_phone(mut s: Score, phones: Vec<Phone>, i: u64, accent: Accent) {
+    let p = phones[i]
+    let target = accent.target(p.sound)
+    let next = if i + 1 < phones.len() { phones[i + 1].sound } else { SIL }
+    if p.sound == HH && next != SIL {
+        s.pieces.push(piece(breath_before(accent.target(next), target.breath), p.ms))
+        return
+    }
+    let last_piece = s.pieces.len() - 1
+    let f2 = if next == SIL { s.pieces[last_piece].end[1] } else { accent.target(next).from[1] }
+    let .Some(b) = burst_of(p.sound, target.from[1] + target.pull[1] * (f2 - target.from[1])) else {
+        s.pieces.push(piece(target, p.ms))
+        return
+    }
+    // speed squeezes everything in proportion, so take it from how the closure changed.
+    let quick = std.f32.clamp(p.ms / target.ms, 0.35, 1.0)
+    s.pieces.push(Piece { sudden: true, ..piece(target, p.ms) })
+    let blocked = burst_of(next, 1500.0) is .Some(_)
+    if blocked && (next == p.sound || p.sound != CH && p.sound != JH) {
+        // the next closure starts before this one opens, which leaves little to hear.
+        if next == p.sound { return }
+        b.hiss -= 9.0
+        b.breath_ms = 0.0
+        b.weak_breath_ms = 0.0
+    }
+    let release = Target { from: [300.0, target.from[1], target.from[2]], voice: if target.voice > 0.0 { 46.0 } else { 0.0 }, hiss: b.hiss, hiss_at: b.at, hiss_wide: b.wide, hiss_mix: b.mix, ..target }
+    let affricate = p.sound == CH || p.sound == JH
+    s.pieces.push(Piece { sudden: !affricate, ..piece(release, if affricate { b.ms * quick } else { b.ms }) })
+    let after_s = i > 0 && phones[i - 1].sound == S && !p.starts_word
+    if b.breath_ms == 0.0 || after_s { return }
+    if next == SIL {
+        s.pieces.push(piece(breath_before(TARGETS[AX.to_u64()], 44.0), b.weak_breath_ms))
+    } else if is_vowel(next) || next == R || next == L || next == W || next == Y {
+        let strong = p.starts_word || next_vowel_stress(phones, i + 1, phones.len()) > 0 && !p.ends_word
+        let ms = (if strong { b.breath_ms } else { b.weak_breath_ms }) * (0.5 + 0.5 * quick)
+        s.pieces.push(piece(breath_before(accent.target(next), 52.0), ms))
+    }
+}
+
+/// Breath through a mouth already shaped for `next`.
+priv fn breath_before(next: Target, breath: f32) -> Target {
+    Target { from: next.from, wide: [next.wide[0] + 180.0, next.wide[1] + 40.0, next.wide[2] + 40.0], breath, rank: next.rank, pull: next.pull, inside: next.inside, outside: next.outside, ms: next.ms, least: next.least }
+}
+
+/// Works out where the formants of two neighbours meet.
+priv fn join(mut pieces: Vec<Piece>, i: u64) {
+    let a = pieces[i - 1]
+    let b = pieces[i]
+    // silence keeps whatever shape the mouth had, so a voice dies away without a click.
+    if b.target.rank == 0 {
+        pieces[i].target.from = a.end
+        pieces[i].end = a.end
+        return
+    }
+    if a.target.rank == 0 {
+        pieces[i - 1].target.from = b.target.from
+        pieces[i - 1].end = b.target.from
+        return
+    }
+    let a_wins = a.target.rank >= b.target.rank
+    for k in 0..3u64 {
+        let meet = if a_wins {
+            a.end[k] + a.target.pull[k] * (b.target.from[k] - a.end[k])
+        } else {
+            b.target.from[k] + b.target.pull[k] * (a.end[k] - b.target.from[k])
+        }
+        pieces[i - 1].right[k] = meet - a.end[k]
+        pieces[i].left[k] = meet - b.target.from[k]
+    }
+    let winner = if a_wins { a.target } else { b.target }
+    pieces[i - 1].right_ms = std.f32.min(if a_wins { winner.inside } else { winner.outside }, a.ms)
+    pieces[i].left_ms = std.f32.min(if a_wins { winner.outside } else { winner.inside }, b.ms)
+}
+
+/// 1 at 0, easing to 0 at 1 and staying there.
+@inline
+priv fn fade(x: f32) -> f32 {
+    if x >= 1.0 { return 0.0 }
+    let y = 1.0 - x
+    y * y * (3.0 - 2.0 * y)
+}
+
+/// Fills in the next frame, or returns false at the end of the clause.
+pub fn Score.next(mut s: Score, timbre: Timbre, delivery: Delivery, mut f: Frame) -> bool {
+    while s.now >= s.started + s.pieces[s.at].ms {
+        s.started += s.pieces[s.at].ms
+        s.at += 1
+        if s.at == s.pieces.len() { return false }
+    }
+    let p = s.pieces[s.at]
+    let t = s.now - s.started
+    let left = p.ms - t
+    let from_left = fade(t / p.left_ms)
+    let from_right = fade(left / p.right_ms)
+    let along = 1.0 - fade(std.f32.clamp((t / p.ms - 0.2) / 0.65, 0.0, 1.0))
+    let at: [f32; 8] = [0.0; 8]
+    let wide: [f32; 8] = [0.0; 8]
+    at[0] = NOSE_AT * timbre.tract
+    wide[0] = NOSE_WIDE
+    for k in 0..3u64 {
+        let own = p.target.from[k] + (p.end[k] - p.target.from[k]) * along
+        let full = own + p.left[k] * from_left + p.right[k] * from_right
+        at[k + 1] = (NEUTRAL[k] + (full - NEUTRAL[k]) * timbre.reach) * timbre.tract
+        wide[k + 1] = p.target.wide[k] * timbre.damp
+    }
+    at[1] = std.f32.max(at[1] * timbre.f1, 150.0)
+    at[2] = std.f32.max(at[2] * timbre.f2, at[1] + 150.0)
+    at[3] = std.f32.max(at[3] * timbre.f3, at[2] + 200.0)
+    for k in 0..4u64 {
+        // resonances above the range of the samples would fold back into it.
+        at[k + 4] = std.f32.min(std.f32.max(UPPER_AT[k] * timbre.tract * timbre.f3, at[k + 3] + 200.0), HIGHEST)
+        wide[k + 4] = UPPER_WIDE[k] * timbre.damp
+    }
+    let nose = s.nasality(p, t, left)
+    if p.voice > 0.0 { nose = std.f32.max(nose, NOSE_OPEN * timbre.nasal) }
+    f.gap_at = at[0] + nose * timbre.tract
+
+    let voice = s.ease(p, t, left, 0)
+    let breath = s.ease(p, t, left, 1)
+    if timbre.whisper {
+        breath += 0.5 * voice
+        voice = 0.0
+        wide[1] += 80.0
+    } else {
+        breath += voice * amplitude(timbre.breath)
+    }
+    f.voice = voice
+    f.breath = breath
+    f.hiss = p.hiss
+    if p.hiss > 0.0 {
+        let scale = 0.5 + 0.5 * timbre.tract
+        f.hiss_at = [p.target.hiss_at[0] * scale, std.f32.min(p.target.hiss_at[1] * scale, 9500.0)]
+        f.hiss_wide = p.target.hiss_wide
+        f.hiss_mix = p.target.hiss_mix
+        f.hiss_flat = p.target.hiss_flat
+    }
+    f.at = std.simd.f32x8.from_array(at)
+    f.wide = std.simd.f32x8.from_array(wide)
+    f.pitch = s.pitch(timbre, delivery)
+    s.now += FRAME_MS
+    true
+}
+
+/// How long a vowel sounds nasal next to an "m" or "n", in ms.
+priv const NASAL_MS: f32 = 60.0
+
+/// How far the nose's gap is above its resonance, in Hz. A vowel opens the nose before a nasal and shuts it after.
+priv fn Score.nasality(s: Score, p: Piece, t: f32, left: f32) -> f32 {
+    if p.target.gap_at > 0.0 { return p.target.gap_at - NOSE_AT }
+    if p.voice == 0.0 || p.sudden { return 0.0 }
+    let open: f32 = 0.0
+    if s.at > 0 {
+        let gap = s.pieces[s.at - 1].target.gap_at
+        if gap > 0.0 { open = 0.6 * (gap - NOSE_AT) * fade(1.6 * t / NASAL_MS) }
+    }
+    if s.at + 1 < s.pieces.len() {
+        let gap = s.pieces[s.at + 1].target.gap_at
+        if gap > 0.0 { open = std.f32.max(open, 0.8 * (gap - NOSE_AT) * fade(left / NASAL_MS)) }
+    }
+    open
+}
+
+priv const EASE_MS: f32 = 22.0
+
+/// Voicing or breath, blended with the neighbours unless the mouth is closing or opening.
+priv fn Score.ease(s: Score, p: Piece, t: f32, left: f32, which: u8) -> f32 {
+    let own = p.level(which)
+    if p.sudden { return own }
+    if t < EASE_MS && s.at > 0 && !s.pieces[s.at - 1].sudden {
+        return own + 0.5 * (s.pieces[s.at - 1].level(which) - own) * fade(t / EASE_MS)
+    }
+    if left < EASE_MS && s.at + 1 < s.pieces.len() && !s.pieces[s.at + 1].sudden {
+        return own + 0.5 * (s.pieces[s.at + 1].level(which) - own) * fade(left / EASE_MS)
+    }
+    own
+}
+
+@inline
+priv fn Piece.level(p: Piece, which: u8) -> f32 { if which == 0 { p.voice } else { p.breath } }
+
+priv fn Score.pitch(mut s: Score, timbre: Timbre, delivery: Delivery) -> f32 {
+    while s.point + 1 < s.points.len() && s.points[s.point + 1].ms <= s.now { s.point += 1 }
+    let a = s.points[s.point]
+    let goal = a.tone
+    if s.point + 1 < s.points.len() && s.now > a.ms {
+        let b = s.points[s.point + 1]
+        goal += (b.tone - a.tone) * (s.now - a.ms) / (b.ms - a.ms)
+    }
+    // two gentle filters round off the corners, the way a larynx would.
+    s.smooth += 0.3 * (goal - s.smooth)
+    s.tone += 0.3 * (s.smooth - s.tone)
+    s.waver += timbre.waver_hz * FRAME_MS * 0.001
+    if s.waver >= 1.0 { s.waver -= 1.0 }
+    let waver = std.f32.sin(std.f32.TAU * s.waver) * timbre.waver
+    let range = if timbre.tune.is_sung() { 1.0 } else { timbre.range * delivery.range }
+    std.f32.clamp(timbre.pitch * std.f32.exp2((s.tone * range + waver + delivery.lift) / 12.0), 30.0, 900.0)
+}

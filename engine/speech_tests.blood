@@ -1,0 +1,51 @@
+namespace curdle
+
+priv fn render(text: str, voice: Voice, rate: f32) -> Vec<i16> {
+    let speech = Speech.new(text, voice, rate)
+    let out: Vec<i16> = []
+    while speech.next(mut out) {}
+    out
+}
+
+priv fn loudness(samples: [i16]) -> f32 {
+    let sum: f32 = 0.0
+    for x in samples { sum += (x.to_f32() / 32768.0) * (x.to_f32() / 32768.0) }
+    std.f32.sqrt(sum / std.f32.max(samples.len().to_f32(), 1.0))
+}
+
+test "every voice speaks at a sensible level without clipping" {
+    for v in VOICES {
+        let out = render("Never mind the bats, they only want a chat.", v, 175.0)
+        let level = loudness(out)
+        assert level > 0.025 && level < 0.2
+        for x in out { assert x > -32768 && x < 32767 }
+    }
+}
+
+test "every voice has its own name" {
+    let names: Set<str> = Set.new()
+    for v in VOICES { let _ = names.insert(v.name.clone()) }
+    assert names.len() == VOICES.len()
+    assert voice_named("vLAD") is .Some(_)
+    assert voice_named("nobody") is .None
+}
+
+test "speech is the same every time" {
+    assert render("Good evening.", VOICES[0], 175.0) == render("Good evening.", VOICES[0], 175.0)
+}
+
+test "a faster rate takes less time" {
+    let slow = render("The castle gate was open all night.", VOICES[0], 120.0).len()
+    let fast = render("The castle gate was open all night.", VOICES[0], 360.0).len()
+    assert fast * 2 < slow
+}
+
+test "nothing to say makes no sound" {
+    assert render("", VOICES[0], 175.0).len() == 0
+}
+
+test "every vowel and consonant has a finite, audible sound" {
+    for text in ["beet bit bait bet bat", "bought boat boot book but bird", "bite bout boy", "church judge this thing vision", "ring sing yes well red love"] {
+        assert loudness(render(text, VOICES[0], 175.0)) > 0.02
+    }
+}

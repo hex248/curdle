@@ -1,0 +1,89 @@
+namespace curdle
+
+/// What a decision tree can ask about a letter: its neighbours up to four away, the last two sounds spoken, whether
+/// the word has its main stress yet, and how many groups of vowels are still to come.
+pub const FEATURES: u64 = 12
+pub const FEATURE_LAST: u64 = 8
+pub const FEATURE_BEFORE_LAST: u64 = 9
+pub const FEATURE_STRESSED: u64 = 10
+pub const FEATURE_VOWELS_LEFT: u64 = 11
+
+/// Values from here up ask whether a feature belongs to a class instead of whether it equals one value.
+pub const CLASS_BASE: u8 = 64
+pub const CLASSES: u64 = 6
+
+/// Letters are 1 to 26, an apostrophe is 27, and 0 is past either end of the word.
+pub const LETTERS: u64 = 28
+
+@inline
+pub fn letter_code(c: u8) -> u8 {
+    if c >= 'a' && c <= 'z' { c - 'a' + 1 } else if c == '\'' { 27 } else { 0 }
+}
+
+priv fn letter_set(letters: str) -> u64 {
+    let set: u64 = 0
+    for i in 0..letters.len() { set |= 1 << (letters.byte(i) - 'a' + 1).to_u64() }
+    set
+}
+
+const VOWEL_LETTERS: u64 = letter_set("aeiouy")
+
+const LETTER_CLASSES: [u64; 6] = [
+    VOWEL_LETTERS,
+    letter_set("eiy"),
+    letter_set("lmnr"),
+    letter_set("bcdfghjklmnpqrstvwxz"),
+    letter_set("cfhkpqstx"),
+    letter_set("dlnstz"),
+]
+
+/// Whether `value` answers yes to the question `asked`.
+@inline
+pub fn answers(value: u8, asked: u8) -> bool {
+    if asked < CLASS_BASE { return value == asked }
+    (LETTER_CLASSES[(asked - CLASS_BASE).to_u64()] >> value.to_u64()) & 1 == 1
+}
+
+/// Where a word has got to while its letters are turned into sounds.
+@derive(Copy)
+pub struct Spelling {
+    last: u8 = 0
+    before_last: u8 = 0
+    stressed: u8 = 0
+}
+
+pub fn Spelling.speak(mut s: Spelling, code: u8) {
+    s.before_last = s.last
+    s.last = sound(code)
+    if stress(code) == 1 { s.stressed = 1 }
+}
+
+/// Feature `f` of the letter at `at`.
+@inline
+pub fn feature(word: [u8], at: u64, state: Spelling, f: u64) -> u8 {
+    if f < 4 {
+        if at > f { letter_code(word[at - f - 1]) } else { 0 }
+    } else if f < 8 {
+        let next = at + f - 3
+        if next < word.len() { letter_code(word[next]) } else { 0 }
+    } else if f == FEATURE_LAST {
+        state.last
+    } else if f == FEATURE_BEFORE_LAST {
+        state.before_last
+    } else if f == FEATURE_STRESSED {
+        state.stressed
+    } else {
+        vowels_left(word, at)
+    }
+}
+
+priv fn vowels_left(word: [u8], at: u64) -> u8 {
+    let groups: u8 = 0
+    let inside = true
+    for i in (at + 1)..word.len() {
+        let vowel = (VOWEL_LETTERS >> letter_code(word[i]).to_u64()) & 1 == 1
+        if vowel && !inside { groups += 1 }
+        inside = vowel
+    }
+    std.num.min(groups, 5)
+}

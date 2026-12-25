@@ -1,0 +1,109 @@
+namespace curdle
+
+/// Which English a voice speaks.
+@derive(Copy, Eq)
+pub enum Accent { American, Southern, British, Irish, Scottish, Australian, SouthAfrican, Indian, Transylvanian }
+
+pub fn Accent.is_american(a: Accent) -> bool { a is .American | .Southern }
+
+/// The locale `say` would list for an accent.
+pub fn Accent.locale(a: Accent) -> str {
+    match a {
+        .American | .Southern => "en_US"
+        .British => "en_GB"
+        .Irish => "en_IE"
+        .Scottish => "en_GB"
+        .Australian => "en_AU"
+        .SouthAfrican => "en_ZA"
+        .Indian => "en_IN"
+        .Transylvanian => "en_RO"
+    }
+}
+
+/// What happens to a voice after it leaves the mouth.
+@derive(Copy, Eq)
+pub enum Effect {
+    None
+    /// Repeats that fade away. `ms` apart, each `fade` times the last.
+    Echo { ms: f32, fade: f32 }
+    /// Multiplies the voice by a tone, like a bell or a cheap robot.
+    Ring { hz: f32, mix: f32 }
+    /// Loudness that swells and sinks.
+    Throb { hz: f32, depth: f32 }
+    /// More copies of the voice, `semitones` apart.
+    Chorus { copies: u8, semitones: f32 }
+    /// Overdriven, like a bad radio.
+    Fuzz { drive: f32 }
+    /// Only the frequencies around `hz`, like a telephone or an old gramophone.
+    Horn { hz: f32, wide: f32 }
+    /// Each sample held for `hold` samples and rounded to one of `steps` levels, like an old games console.
+    Crush { hold: u8, steps: f32 }
+}
+
+/// What makes one voice sound different from another.
+@derive(Copy)
+pub struct Timbre {
+    /// The usual pitch in Hz.
+    pitch: f32
+    /// Formant frequencies next to an adult male's. Shorter throats have higher ones.
+    tract: f32
+    /// How lively the melody is. Zero is a monotone.
+    range: f32 = 1.0
+    /// Speed next to other voices.
+    pace: f32 = 1.0
+    /// Breathiness in dB, where 0 is none.
+    breath: f32 = 28.0
+    tilt: f32 = 0.1
+    open: f32 = 0.6
+    jitter: f32 = 0.012
+    shimmer: f32 = 0.04
+    creak: f32 = 0.0
+    /// Slow waver, in semitones and Hz.
+    waver: f32 = 0.12
+    waver_hz: f32 = 4.7
+    /// Extra shape on the first two formants, for voices with the same length of throat.
+    f1: f32 = 1.0
+    f2: f32 = 1.0
+    /// The same for the third formant up.
+    f3: f32 = 1.0
+    /// How far vowels sit from "uh". Low mumbles and high over-enunciates.
+    reach: f32 = 1.0
+    /// How wide the formants are. Narrow ones ring and wide ones muffle.
+    damp: f32 = 1.0
+    /// How open the nose is while speaking, from 0 to 1.
+    nasal: f32 = 0.0
+    /// The length of stressed vowels next to other voices.
+    drawl: f32 = 1.0
+    /// How evenly syllables are spaced, from 0 (natural) to 1 (a metronome).
+    even: f32 = 0.0
+    lisp: bool = false
+    whisper: bool = false
+    tune: Tune = .Speech
+    effect: Effect = .None
+}
+
+@derive(Copy, Eq)
+pub enum Tune {
+    Speech
+    /// Statements rise like questions.
+    Uptalk
+    /// Syllables take turns being high and low.
+    Singsong
+    /// Every accent starts high and slides a long way down.
+    Swoop
+    /// The voice keeps breaking.
+    Crack
+    /// The rest sing one note for each syllable.
+    Dirge
+    Lullaby
+    Chant
+    Arpeggio
+}
+
+pub fn Tune.is_sung(t: Tune) -> bool { t is .Dirge | .Lullaby | .Chant | .Arpeggio }
+
+pub struct Voice {
+    name: str
+    accent: Accent = .American
+    timbre: Timbre
+}

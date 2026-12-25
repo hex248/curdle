@@ -1,0 +1,243 @@
+namespace curdle
+
+/// Samples per second of everything the engine makes.
+pub const RATE: f32 = 22050.0
+/// Samples between updates of the vocal tract, about 4.4 ms.
+pub const FRAME: u64 = 96
+
+/// Resonators in the cascade: one for the nose, then seven formants.
+pub const LANES: u64 = 8
+
+/// What the vocal tract does during one frame.
+@derive(Copy)
+pub struct Frame {
+    /// Centre and width in Hz of each resonator in the cascade.
+    at: simd<f32, 8> = std.simd.f32x8.splat(500.0)
+    wide: simd<f32, 8> = std.simd.f32x8.splat(100.0)
+    /// The gap the nose leaves. It hides the nasal resonance when both sit at the same frequency.
+    gap_at: f32 = 270.0
+    pitch: f32 = 100.0
+    voice: f32 = 0.0
+    breath: f32 = 0.0
+    hiss: f32 = 0.0
+    /// The two resonances of a hiss, and how much goes around them.
+    hiss_at: [f32; 2] = [4000.0, 7000.0]
+    hiss_wide: [f32; 2] = [1000.0, 1000.0]
+    hiss_mix: f32 = 0.5
+    hiss_flat: f32 = 0.0
+}
+
+/// How a voice's throat behaves, whatever it's saying.
+@derive(Copy)
+pub struct Throat {
+    /// The share of each cycle the throat is open.
+    open: f32
+    /// How quickly loudness falls with frequency, from 0 (bright) to 1 (dull).
+    tilt: f32
+    /// Random variation between cycles.
+    jitter: f32
+    shimmer: f32
+    /// Every other cycle weaker and late, for creaky and rough voices.
+    creak: f32
+}
+
+/// Everything the synthesiser remembers between samples.
+pub struct Tract {
+    priv near: simd<f32, 8>
+    priv far: simd<f32, 8>
+    priv gap_near: f32
+    priv gap_far: f32
+    priv phase: f32
+    priv period: f32
+    priv strength: f32
+    priv odd: bool
+    priv dull: f32
+    priv seed: u32
+    priv voice: f32
+    priv breath: f32
+    priv hiss: f32
+    priv hiss_a: [f32; 2]
+    priv hiss_b: [f32; 2]
+}
+
+pub fn Tract.new(seed: u32) -> Tract {
+    Tract {
+        near: std.simd.f32x8.splat(0.0)
+        far: std.simd.f32x8.splat(0.0)
+        gap_near: 0.0
+        gap_far: 0.0
+        phase: 0.0
+        period: 200.0
+        strength: 1.0
+        odd: false
+        dull: 0.0
+        seed: seed | 1
+        voice: 0.0
+        breath: 0.0
+        hiss: 0.0
+        hiss_a: [0.0, 0.0]
+        hiss_b: [0.0, 0.0]
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn next_random(seed: u32) -> u32 { seed * 1664525 + 1013904223 }
+
+/// A random number from -1 to 1.
+@inline(always)
+priv fn noise(seed: u32) -> f32 { seed.to_i32().to_f32() * 4.656613e-10 }
+
+@inline(always)
+priv fn cos_lanes(x: simd<f32, 8>) -> simd<f32, 8> {
+    // cos(x) as sin(pi/2 - x), which a short series covers for every angle below nyquist.
+    let y = std.simd.f32x8.splat(std.f32.HALF_PI) - x
+    let z = y * y
+    let p = std.simd.f32x8.splat(2.6083159e-6)
+    p = p * z + std.simd.f32x8.splat(-1.981069e-4)
+    p = p * z + std.simd.f32x8.splat(8.333075e-3)
+    p = p * z + std.simd.f32x8.splat(-1.6666659e-1)
+    p * z * y + y
+}
+
+@inline(always)
+priv fn exp_lanes(x: simd<f32, 8>) -> simd<f32, 8> {
+    // bandwidths keep x between -0.5 and 0.
+    let p = std.simd.f32x8.splat(8.333333e-3)
+    p = p * x + std.simd.f32x8.splat(4.1666667e-2)
+    p = p * x + std.simd.f32x8.splat(1.6666667e-1)
+    p = p * x + std.simd.f32x8.splat(0.5)
+    p = p * x + std.simd.f32x8.splat(1.0)
+    p * x + std.simd.f32x8.splat(1.0)
+}
+
+/// The two feedback terms of a resonator.
+@inline(always)
+priv fn poles(at: simd<f32, 8>, wide: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let r = exp_lanes(wide * std.simd.f32x8.splat(-std.f32.PI / RATE))
+    let turn = cos_lanes(at * std.simd.f32x8.splat(std.f32.TAU / RATE))
+    (std.simd.f32x8.splat(2.0) * r * turn, -(r * r))
+}
+
+/// Moves each lane along one, dropping the last and putting `x` first.
+@inline(always)
+priv fn shift_in(v: simd<f32, 8>, x: f32) -> simd<f32, 8> {
+    std.simd.f32x8.from_array([x, v.lane(0), v.lane(1), v.lane(2), v.lane(3), v.lane(4), v.lane(5), v.lane(6)])
+}
+
+/// Adds one frame of speech to `out`, which holds `FRAME` samples.
+///
+/// The resonators run in series, but each works on what the one before made a sample ago, so all eight advance with
+/// one vector step. That delays the sound by seven samples and changes nothing else.
+pub fn Tract.render(mut t: Tract, f: Frame, throat: Throat, mut out: [f32]) requires out.len() == FRAME {
+    if f.hiss > 0.0 || t.hiss > 0.0 { t.render_hiss(f, mut out) }
+
+    let step: f32 = 1.0 / FRAME.to_f32()
+    let (b, c) = poles(f.at, f.wide)
+    let a = std.simd.f32x8.splat(1.0) - b - c
+    let near = t.near
+    let far = t.far
+
+    // the gap undoes a resonator of the same width as the nasal one.
+    let gap_r = std.f32.exp(-std.f32.PI * f.wide.lane(0) / RATE)
+    let gap_b = 2.0 * gap_r * std.f32.cos(std.f32.TAU * f.gap_at / RATE)
+    let gap_c = -gap_r * gap_r
+    let gap_a = 1.0 / (1.0 - gap_b - gap_c)
+    let gap_near = t.gap_near
+    let gap_far = t.gap_far
+
+    let voice = t.voice
+    let voice_step = (f.voice - voice) * step
+    let breath = t.breath
+    let breath_step = (f.breath - breath) * step
+    let phase = t.phase
+    let period = t.period
+    let strength = t.strength
+    let opening = 1.0 / (period * throat.open)
+    let seed = t.seed
+    let dull = t.dull
+    let keep = 1.0 - throat.tilt
+
+    for i in 0..FRAME {
+        seed = next_random(seed)
+        phase += 1.0
+        if phase >= period {
+            phase -= period
+            t.odd = !t.odd
+            let late = if t.odd { throat.creak } else { -throat.creak }
+            period = RATE / f.pitch * (1.0 + throat.jitter * noise(seed) + 0.25 * late)
+            strength = 1.0 + throat.shimmer * noise(next_random(seed)) - (if t.odd { throat.creak * 0.6 } else { 0.0 })
+            opening = 1.0 / (period * throat.open)
+        }
+        // the flow through the throat, differentiated: it swells, then snaps shut.
+        let x = phase * opening
+        let pulse: f32 = 0.0
+        let rasp: f32 = 0.4
+        if x < 1.0 {
+            pulse = x * (2.0 - 3.0 * x)
+            rasp = 1.0
+        } else if x - opening < 1.0 {
+            // the snap falls between two samples, so share it between them.
+            pulse = -(1.0 - (x - 1.0) / opening)
+        }
+        dull += keep * (pulse * strength - dull)
+        voice += voice_step
+        breath += breath_step
+        let flow = dull * voice + noise(seed) * breath * rasp
+        let gapped = gap_a * (flow - gap_b * gap_near - gap_c * gap_far)
+        gap_far = gap_near
+        gap_near = flow
+
+        let next = a * shift_in(near, gapped) + b * near + c * far
+        far = near
+        near = next
+        out[i] += next.lane(7)
+    }
+
+    t.near = near
+    t.far = far
+    t.gap_near = gap_near
+    t.gap_far = gap_far
+    t.voice = f.voice
+    t.breath = f.breath
+    t.phase = phase
+    t.period = period
+    t.strength = strength
+    t.seed = seed
+    t.dull = dull
+}
+
+/// Hisses and bursts made at the teeth and lips, which miss most of the throat.
+priv fn Tract.render_hiss(mut t: Tract, f: Frame, mut out: [f32]) {
+    let level = t.hiss
+    let level_step = (f.hiss - level) / FRAME.to_f32()
+    let b: [f32; 2] = [0.0, 0.0]
+    let c: [f32; 2] = [0.0, 0.0]
+    let a: [f32; 2] = [0.0, 0.0]
+    for k in 0..2u64 {
+        let r = std.f32.exp(-std.f32.PI * f.hiss_wide[k] / RATE)
+        let turn = std.f32.cos(std.f32.TAU * f.hiss_at[k] / RATE)
+        b[k] = 2.0 * r * turn
+        c[k] = -r * r
+        // even out how loud narrow and wide resonances are.
+        let peak = (1.0 - r) * std.f32.sqrt(1.0 - 2.0 * r * (2.0 * turn * turn - 1.0) + r * r)
+        a[k] = peak * std.f32.sqrt(RATE / (2.0 * f.hiss_wide[k])) * (if k == 0 { 1.0 - f.hiss_mix } else { f.hiss_mix })
+    }
+    let seed = t.seed ^ 0x5bd1e995
+    let (near_a, far_a) = (t.hiss_a[0], t.hiss_a[1])
+    let (near_b, far_b) = (t.hiss_b[0], t.hiss_b[1])
+    for i in 0..FRAME {
+        seed = next_random(seed)
+        level += level_step
+        let x = noise(seed) * level
+        let next_a = a[0] * x + b[0] * near_a + c[0] * far_a
+        let next_b = a[1] * x + b[1] * near_b + c[1] * far_b
+        far_a = near_a
+        near_a = next_a
+        far_b = near_b
+        near_b = next_b
+        out[i] += next_a + next_b + f.hiss_flat * x
+    }
+    t.hiss = f.hiss
+    t.hiss_a = [near_a, far_a]
+    t.hiss_b = [near_b, far_b]
+}

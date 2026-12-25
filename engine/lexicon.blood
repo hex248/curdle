@@ -1,0 +1,199 @@
+namespace curdle
+
+/// How many letters a word in the lexicon can have.
+pub const LONGEST_WORD: u64 = 32
+/// Words per block. Lookup finds the block by binary search, then reads through it.
+pub const BLOCK_WORDS: u64 = 16
+
+pub const FIX_RANK_BITS: u8 = 5
+pub const FIX_RANK_MORE: u8 = 31
+pub const FIX_GAP_MORE: u8 = 7
+pub const FIX_COUNT_BITS: u8 = 3
+pub const FIX_COUNT_MORE: u8 = 7
+/// Set on the last letter of each word.
+pub const WORD_END: u8 = 128
+/// Up to three sounds for one letter.
+pub const LABEL_BYTES: u64 = 3
+
+/// Decision trees that turn letters into sounds, one per letter.
+///
+/// A node is a question (feature, value, how far to skip for "no", then the "yes" branch) or a leaf, whose byte is
+/// `FEATURES` plus the rank of a label. `labels` lists each letter's possible sounds, most common first.
+@derive(Copy)
+pub struct Rules {
+    labels: [u8]
+    label_at: [u32]
+    trees: [u8]
+    roots: [u32]
+}
+
+/// Words the rules get wrong, sorted and front-coded in blocks, with what to change in each.
+@derive(Copy)
+pub struct Exceptions {
+    blocks: [u8]
+    block_at: [u32]
+}
+
+@inline
+pub fn read_varint(data: [u8], mut at: u64) -> u64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while data[at] >= 128 {
+        value |= (data[at] & 127).to_u64() << shift
+        shift += 7
+        at += 1
+    }
+    value |= data[at].to_u64() << shift
+    at += 1
+    value
+}
+
+/// The rank of the label the tree picks for the letter at `at`.
+pub fn Rules.predict(r: Rules, word: [u8], at: u64, state: Spelling) -> u8 {
+    let node = r.roots[letter_code(word[at]).to_u64()].to_u64()
+    loop {
+        let head = r.trees[node]
+        if head.to_u64() >= FEATURES { return head - FEATURES.to_u8() }
+        let yes = answers(feature(word, at, state, head.to_u64()), r.trees[node + 1])
+        node += 2
+        let skip = read_varint(r.trees, mut node)
+        if !yes { node += skip }
+    }
+}
+
+/// Appends the sounds of `word`, which is lower-case letters and apostrophes. `fixes` are its corrections, if any.
+pub fn Rules.spell(r: Rules, word: [u8], fix_count: u64, fixes: [u8], mut out: Vec<u8>) {
+    let state = Spelling {}
+    let left = fix_count
+    let read: u64 = 0
+    let next = if left > 0 { read_gap(fixes, read) } else { std.u64.MAX }
+    for at in 0..word.len() {
+        let rank: u8 = 0
+        if at == next {
+            rank = read_rank(fixes, mut read)
+            left -= 1
+            next = if left > 0 { at + 1 + read_gap(fixes, read) } else { std.u64.MAX }
+        } else {
+            rank = r.predict(word, at, state)
+        }
+        let label = (r.label_at[letter_code(word[at]).to_u64()].to_u64() + rank.to_u64()) * LABEL_BYTES
+        for k in 0..LABEL_BYTES {
+            let code = r.labels[label + k]
+            if code == 0 { break }
+            state.speak(code)
+            out.push(code)
+        }
+    }
+}
+
+// a gap and the start of a rank share a byte, so reading a gap leaves `at` on that byte or just before its overflow.
+priv fn read_gap(fixes: [u8], at: u64) -> u64 {
+    let gap = fixes[at] >> FIX_RANK_BITS
+    if gap < FIX_GAP_MORE { return gap.to_u64() }
+    fixes[at + 1].to_u64()
+}
+
+priv fn read_rank(fixes: [u8], mut at: u64) -> u8 {
+    let head = fixes[at]
+    at += if (head >> FIX_RANK_BITS) == FIX_GAP_MORE { 2 } else { 1 }
+    let rank = head & FIX_RANK_MORE
+    if rank < FIX_RANK_MORE { return rank }
+    at += 1
+    fixes[at - 1]
+}
+
+/// Bytes the correction at `at` takes.
+priv fn fix_size(head: u8) -> u64 {
+    let size: u64 = 1
+    if (head >> FIX_RANK_BITS) == FIX_GAP_MORE { size += 1 }
+    if (head & FIX_RANK_MORE) == FIX_RANK_MORE { size += 1 }
+    size
+}
+
+/// Where a word's corrections are.
+@derive(Copy)
+pub struct Fixes { count: u64, at: u64 }
+
+pub fn Exceptions.find(e: Exceptions, word: [u8]) -> Option<Fixes> {
+    if e.block_at.len() == 0 || word.len() > LONGEST_WORD { return .None }
+    let low: u64 = 0
+    let high = e.block_at.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if e.starts_after(mid, word) { high = mid } else { low = mid }
+    }
+    let at = e.block_at[low].to_u64()
+    let end = if low + 1 < e.block_at.len() { e.block_at[low + 1].to_u64() } else { e.blocks.len() }
+    // letters of `word` the entry before this one matched. sorted order means only that count matters.
+    let matched: u64 = 0
+    while at < end {
+        let head = e.blocks[at]
+        at += 1
+        let shared = (head >> FIX_COUNT_BITS).to_u64()
+        let count = (head & FIX_COUNT_MORE).to_u64()
+        if count == FIX_COUNT_MORE.to_u64() {
+            count = e.blocks[at].to_u64()
+            at += 1
+        }
+        if shared < matched { return .None }
+        let compare = shared == matched
+        let ended = false
+        while !ended {
+            let c = e.blocks[at]
+            at += 1
+            ended = c >= WORD_END
+            if compare {
+                if matched < word.len() && word[matched] == c & 127 {
+                    matched += 1
+                    if ended && matched == word.len() { return .Some(Fixes { count, at }) }
+                } else {
+                    compare = false
+                }
+            }
+        }
+        for _ in 0..count { at += fix_size(e.blocks[at]) }
+    }
+    .None
+}
+
+/// Whether the first word of a block sorts after `word`.
+priv fn Exceptions.starts_after(e: Exceptions, block: u64, word: [u8]) -> bool {
+    let at = e.block_at[block].to_u64()
+    at += if (e.blocks[at] & FIX_COUNT_MORE) == FIX_COUNT_MORE { 2 } else { 1 }
+    for i in 0..word.len() {
+        let c = e.blocks[at + i]
+        if c & 127 != word[i] { return c & 127 > word[i] }
+        if c >= WORD_END { return false }
+    }
+    true
+}
+
+/// Appends the sounds of `word`, which is lower-case letters and apostrophes.
+pub fn pronounce_with(rules: Rules, exceptions: Exceptions, word: [u8], mut out: Vec<u8>) {
+    if exceptions.find(word) is .Some(f) {
+        rules.spell(word, f.count, exceptions.blocks[f.at..], mut out)
+        return
+    }
+    let n = word.len()
+    if n > 2 && word[n - 1] == 's' && word[n - 2] == '\'' {
+        pronounce_with(rules, exceptions, word[..n - 2], mut out)
+        plural(mut out)
+    } else if n > 1 && word[n - 1] == '\'' {
+        pronounce_with(rules, exceptions, word[..n - 1], mut out)
+    } else {
+        rules.spell(word, 0, b"", mut out)
+    }
+}
+
+/// Adds the ending of "cats", "dogs" or "horses".
+pub fn plural(mut out: Vec<u8>) {
+    if out.len() == 0 { return }
+    match sound(out[out.len() - 1]) {
+        S | Z | SH | ZH | CH | JH => {
+            out.push(IH)
+            out.push(Z)
+        }
+        P | T | K | F | TH => out.push(S)
+        _ => out.push(Z)
+    }
+}

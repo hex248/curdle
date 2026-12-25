@@ -1,0 +1,132 @@
+namespace curdle
+
+/// The loudness every voice is brought to while holding a vowel.
+priv const VOWEL_LEVEL: f32 = 0.13
+/// How loud hisses are next to that vowel.
+priv const HISS_LEVEL: f32 = 0.8
+
+/// Speaks clauses, one after another.
+pub struct Speaker {
+    priv accent: Accent
+    priv timbre: Timbre
+    priv tracts: Vec<Tract>
+    priv effects: EffectState
+    priv score: Score
+    priv clauses: u32
+    /// Brings the voice to its usual loudness.
+    priv gain: f32
+}
+
+pub fn Speaker.new(accent: Accent, timbre: Timbre) -> Speaker {
+    let copies: u64 = match timbre.effect {
+        .Chorus { copies, .. } => copies.to_u64()
+        _ => 1
+    }
+    let level = vowel_level(timbre)
+    Speaker {
+        accent
+        timbre
+        tracts: [Tract.new(7919 * (i.to_u32() + 1)) for i in 0..copies]
+        effects: EffectState.new(timbre.effect)
+        score: Score.new()
+        clauses: 0
+        gain: VOWEL_LEVEL / std.f32.max(level, 1.0e-4)
+    }
+}
+
+priv fn Timbre.throat(t: Timbre) -> Throat {
+    Throat { open: t.open, tilt: t.tilt, jitter: t.jitter, shimmer: t.shimmer, creak: t.creak }
+}
+
+/// How loud this voice's "uh" comes out before any correction.
+priv fn vowel_level(timbre: Timbre) -> f32 {
+    let clause = Clause { phones: [Phone { sound: AH, stress: 1, starts_word: true, ends_word: true, ms: 160.0 }], delivery: Delivery { words_a_minute: 175.0 } }
+    let score = Score.new()
+    score.compose(clause, .American, timbre, 1)
+    let tract = Tract.new(1)
+    let frame = Frame {}
+    let energy: f32 = 0.0
+    let count: f32 = 0.0
+    let at: u64 = 0
+    while score.next(timbre, clause.delivery, mut frame) {
+        let out: [f32; 96] = [0.0; 96]
+        tract.render(frame, timbre.throat(), mut out)
+        at += 1
+        if at > 12 && at < 34 {
+            for x in out { energy += x * x }
+            count += FRAME.to_f32()
+        }
+    }
+    std.f32.sqrt(energy / count)
+}
+
+/// Appends the sound of `clause` to `out`, then its pause.
+pub fn Speaker.say(mut s: Speaker, mut clause: Clause, mut out: Vec<i16>) {
+    let slow = slowness(clause.delivery.words_a_minute * s.timbre.pace)
+    let loud = clause.delivery.volume * 32767.0
+    if clause.phones.len() > 0 {
+        s.accent.apply(mut clause.phones)
+        if s.timbre.lisp { lisp(mut clause.phones) }
+        time_phones(mut clause.phones, slow)
+        if s.timbre.drawl != 1.0 || s.timbre.even > 0.0 { keep_time(mut clause.phones, slow, s.timbre.drawl, s.timbre.even) }
+        s.clauses += 1
+        s.score.compose(clause, s.accent, s.timbre, s.clauses)
+        let throat = s.timbre.throat()
+        let frame = Frame {}
+        while s.score.next(s.timbre, clause.delivery, mut frame) {
+            frame.hiss *= HISS_LEVEL * VOWEL_LEVEL / s.gain
+            let block: [f32; 96] = [0.0; 96]
+            s.render(frame, throat, mut block)
+            for x in mut block { x *= s.gain }
+            s.effects.apply(s.timbre.effect, mut block)
+            push_samples(block, loud, mut out)
+        }
+    }
+    s.rest(clause.pause * std.f32.min(slow, 1.5) + clause.silence, loud, mut out)
+}
+
+priv fn Speaker.render(mut s: Speaker, frame: Frame, throat: Throat, mut block: [f32]) {
+    if s.timbre.effect is .Chorus { copies, semitones } {
+        for i in 0..copies.to_u64() {
+            let off = semitones * (i.to_f32() - 0.5 * (copies.to_f32() - 1.0))
+            s.tracts[i].render(Frame { pitch: frame.pitch * std.f32.exp2(off / 12.0), ..frame }, throat, mut block)
+        }
+        let even = 1.0 / std.f32.sqrt(copies.to_f32())
+        for x in mut block { x *= even }
+    } else {
+        s.tracts[0].render(frame, throat, mut block)
+    }
+}
+
+/// Appends whatever the effect still has to say once the voice has finished.
+pub fn Speaker.finish(mut s: Speaker, mut out: Vec<i16>) {
+    s.rest(s.timbre.effect.tail_ms(), 32767.0, mut out)
+}
+
+priv fn Speaker.rest(mut s: Speaker, ms: f32, loud: f32, mut out: Vec<i16>) {
+    let count = (ms * 0.001 * RATE).to_u64()
+    if s.timbre.effect is .Echo { .. } {
+        for _ in 0..count / FRAME {
+            let block: [f32; 96] = [0.0; 96]
+            s.effects.apply(s.timbre.effect, mut block)
+            push_samples(block, loud, mut out)
+        }
+        return
+    }
+    out.reserve(count)
+    for _ in 0..count { out.push(0) }
+}
+
+priv fn push_samples(block: [f32], loud: f32, mut out: Vec<i16>) {
+    out.reserve(block.len())
+    for x in block { out.push(limit(x * loud).to_i16()) }
+}
+
+/// Bends the loudest peaks over instead of clipping them.
+@inline
+priv fn limit(x: f32) -> f32 {
+    let size = std.f32.abs(x)
+    if size <= 24000.0 { return x }
+    let over = (size - 24000.0) / 8700.0
+    std.f32.copysign(24000.0 + 8700.0 * over / (1.0 + over), x)
+}

@@ -1,0 +1,156 @@
+namespace curdle
+
+/// Words said weakly inside a sentence, and how. The rest of the small words keep their dictionary sounds.
+priv const WEAK: [(str, str); 7] = [
+    ("a", "AX"),
+    ("an", "AX N"),
+    ("the", "DH AX"),
+    ("of", "AX V"),
+    ("and", "AX N D"),
+    ("to", "T UH"),
+    ("for", "F ER"),
+]
+
+/// Words that carry no accent of their own.
+priv const SMALL: str = " a an the of and to for in on at by is are am was were be been it he she we you i my his her its our your their them us him me this that these those as but or so if than then with from into has have had do does did will would could should can may might must shall there i'm i've i'll i'd it's he's she's we're you're they're they we've you've that's there's who which up "
+
+/// Words that turn a question's melody around.
+priv const ASKING: str = " what who whom whose which where when why how what's who's where's how's "
+
+/// Words a long sentence can take a breath before.
+priv const JOINING: str = " and but or because which who when while where if with after before although though until unless since so than "
+
+/// Words that make the next one a verb, and words that put "read" in the past.
+priv const BEFORE_VERB: str = " to will would can could should may might must shall not i you we they who don't didn't doesn't can't won't i'll you'll we'll they'll please let's "
+priv const BEFORE_PAST: str = " have has had was were been be is are i've you've we've they've he's she's already just "
+
+/// Spellings with two pronunciations: usually the first, but the second as a verb.
+priv const TWO_WAYS: [(str, str, str); 40] = [
+    ("record", "R EH1 K ER0 D", "R IH0 K AO1 R D"),
+    ("records", "R EH1 K ER0 D Z", "R IH0 K AO1 R D Z"),
+    ("present", "P R EH1 Z AH0 N T", "P R IY0 Z EH1 N T"),
+    ("object", "AA1 B JH EH0 K T", "AH0 B JH EH1 K T"),
+    ("project", "P R AA1 JH EH0 K T", "P R AH0 JH EH1 K T"),
+    ("permit", "P ER1 M IH0 T", "P ER0 M IH1 T"),
+    ("produce", "P R OW1 D UW0 S", "P R AH0 D UW1 S"),
+    ("conduct", "K AA1 N D AH0 K T", "K AH0 N D AH1 K T"),
+    ("conflict", "K AA1 N F L IH0 K T", "K AH0 N F L IH1 K T"),
+    ("contract", "K AA1 N T R AE0 K T", "K AH0 N T R AE1 K T"),
+    ("content", "K AA1 N T EH0 N T", "K AH0 N T EH1 N T"),
+    ("desert", "D EH1 Z ER0 T", "D IH0 Z ER1 T"),
+    ("export", "EH1 K S P AO0 R T", "IH0 K S P AO1 R T"),
+    ("import", "IH1 M P AO0 R T", "IH0 M P AO1 R T"),
+    ("increase", "IH1 N K R IY2 S", "IH0 N K R IY1 S"),
+    ("insult", "IH1 N S AH2 L T", "IH0 N S AH1 L T"),
+    ("perfect", "P ER1 F IH0 K T", "P ER0 F EH1 K T"),
+    ("progress", "P R AA1 G R EH2 S", "P R AH0 G R EH1 S"),
+    ("protest", "P R OW1 T EH2 S T", "P R AH0 T EH1 S T"),
+    ("rebel", "R EH1 B AH0 L", "R IH0 B EH1 L"),
+    ("refuse", "R EH1 F Y UW2 Z", "R IH0 F Y UW1 Z"),
+    ("reject", "R IY1 JH EH0 K T", "R IH0 JH EH1 K T"),
+    ("subject", "S AH1 B JH IH0 K T", "S AH0 B JH EH1 K T"),
+    ("suspect", "S AH1 S P EH2 K T", "S AH0 S P EH1 K T"),
+    ("use", "Y UW1 S", "Y UW1 Z"),
+    ("house", "HH AW1 S", "HH AW1 Z"),
+    ("abuse", "AH0 B Y UW1 S", "AH0 B Y UW1 Z"),
+    ("excuse", "IH0 K S K Y UW1 S", "IH0 K S K Y UW1 Z"),
+    ("close", "K L OW1 S", "K L OW1 Z"),
+    ("live", "L AY1 V", "L IH1 V"),
+    ("lives", "L AY1 V Z", "L IH1 V Z"),
+    ("lead", "L IY1 D", "L IY1 D"),
+    ("wind", "W IH1 N D", "W AY1 N D"),
+    ("tear", "T IH1 R", "T EH1 R"),
+    ("separate", "S EH1 P ER0 IH0 T", "S EH1 P ER0 EY2 T"),
+    ("estimate", "EH1 S T AH0 M AH0 T", "EH1 S T AH0 M EY2 T"),
+    ("graduate", "G R AE1 JH AH0 W AH0 T", "G R AE1 JH AH0 W EY2 T"),
+    ("alternate", "AO1 L T ER0 N AH0 T", "AO1 L T ER0 N EY2 T"),
+    ("duplicate", "D UW1 P L AH0 K AH0 T", "D UW1 P L AH0 K EY2 T"),
+    ("read", "R IY1 D", "R IY1 D"),
+]
+
+/// Words the dictionary's spelling rules can't know, or get wrong for everyday text.
+priv const ADDED: [(str, str); 12] = [
+    ("curdle", "K ER1 D AH0 L"),
+    ("w", "D AH1 B AH0 L Y UW0"),
+    ("wifi", "W AY1 F AY2"),
+    ("app", "AE1 P"),
+    ("apps", "AE1 P S"),
+    ("emoji", "IH0 M OW1 JH IY0"),
+    ("linux", "L IH1 N AH0 K S"),
+    ("ok", "OW2 K EY1"),
+    ("github", "G IH1 T HH AH2 B"),
+    ("iphone", "AY1 F OW2 N"),
+    ("covid", "K OW1 V IH0 D"),
+    ("podcast", "P AA1 D K AE2 S T"),
+]
+
+/// Words with the long "a" of "father" in southern England.
+priv const BROAD_A: str = " after afternoon answer ask asked asking asks basket bath branch brass can't cast castle chance class classes command dance demand disaster draft example fast faster father's france gasp glance glass glasses grant grass half last laugh laughed laughter mask master nasty pass passed past path plant plants raft rather sample shan't slant staff task vast "
+
+/// Words whose American "ah" stays long in Britain instead of turning into the vowel of "lot".
+priv const LONG_AH: str = " father fathers calm palm palms psalm spa spas drama llama pasta saga balm ma pa ha blah bra garage massage mirage pyjamas pajamas "
+
+priv fn listed(list: str, word: [u8]) -> bool {
+    // each list is spaced out, so a word is in it if it's there with a space on both sides.
+    let bytes: [u8] = list
+    let at: u64 = 0
+    while at + word.len() + 1 < bytes.len() {
+        at = bytes.find(at, bytes.len(), word)
+        if at + word.len() >= bytes.len() { return false }
+        if at > 0 && bytes[at - 1] == ' ' && bytes[at + word.len()] == ' ' { return true }
+        at += 1
+    }
+    false
+}
+
+/// Reads phones written like "K ER1 D".
+priv fn push_codes(text: str, mut out: Vec<u8>) {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text.byte(end) != ' ' { end += 1 }
+        let last = text.byte(end - 1)
+        let level: u8 = if last >= '0' && last <= '2' { last - '0' } else { 0 }
+        let name: view str = text[at..if last >= '0' && last <= '2' { end - 1 } else { end }]
+        out.push(stressed(phone_named(name), level))
+        at = end + 1
+    }
+}
+
+/// Appends the sounds of a word, given the word before it.
+priv fn look_up(word: [u8], before: [u8], mut out: Vec<u8>) {
+    if word == b"read" && listed(BEFORE_PAST, before) {
+        push_codes("R EH1 D", mut out)
+        return
+    }
+    for (spelling, first, verb) in TWO_WAYS {
+        let key: [u8] = spelling
+        if key[0] == word[0] && key == word {
+            push_codes(if listed(BEFORE_VERB, before) { verb } else { first }, mut out)
+            return
+        }
+    }
+    for (spelling, sounds) in ADDED {
+        let key: [u8] = spelling
+        if key[0] == word[0] && key == word {
+            push_codes(sounds, mut out)
+            return
+        }
+    }
+    pronounce(word, mut out)
+}
+
+/// Appends the sounds of `word`, which is lower-case letters and apostrophes.
+pub fn pronounce(word: [u8], mut out: Vec<u8>) {
+    pronounce_with(
+        Rules { labels: LABELS, label_at: LABEL_AT, trees: TREES, roots: ROOTS },
+        Exceptions { blocks: EXCEPTION_BLOCKS, block_at: EXCEPTION_AT },
+        word,
+        mut out,
+    )
+}
+
+/// Whether the dictionary has a correction for `word`, which means someone wrote it down.
+priv fn is_known(word: [u8]) -> bool {
+    Exceptions { blocks: EXCEPTION_BLOCKS, block_at: EXCEPTION_AT }.find(word) is .Some(_)
+}
