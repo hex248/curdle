@@ -1,0 +1,224 @@
+namespace curdle.player
+
+// the parts of PulseAudio's native protocol needed to play one stream. pipewire speaks it too.
+priv const PROTOCOL: u32 = 13
+priv const CONTROL: u32 = 0xffffffff
+priv const NONE: u32 = 0xffffffff
+priv const COMMAND_ERROR: u32 = 0
+priv const COMMAND_REPLY: u32 = 2
+priv const COMMAND_CREATE_STREAM: u32 = 3
+priv const COMMAND_AUTH: u32 = 8
+priv const COMMAND_SET_NAME: u32 = 9
+priv const COMMAND_DRAIN: u32 = 12
+priv const COMMAND_REQUEST: u32 = 61
+priv const COMMAND_KILLED: u32 = 64
+priv const HEADER_BYTES: u64 = 20
+priv const COOKIE_BYTES: u64 = 256
+priv const FULL_VOLUME: u32 = 0x10000
+priv const S16LE: u8 = 3
+/// The most sound sent in one packet.
+priv const PACKET_BYTES: u64 = 32768
+
+/// A playback stream on a PulseAudio or PipeWire server.
+pub linear struct Pulse {
+    priv socket: std.os.Fd
+    priv received: std.bytes.Bytes
+    priv packet: std.bytes.Bytes
+    priv tag: u32
+    priv stream: u32
+    /// How many bytes the server has asked for.
+    priv wanted: u64
+}
+
+pub fn Pulse.open(rate: u32) -> Pulse needs { std.sys.Fs, std.sys.Env, std.sys.Unix } fails { NoSound } {
+    let socket = connect()?
+    let p = Pulse { socket: move socket, received: std.bytes.Bytes.new(), packet: std.bytes.Bytes.new(), tag: 0, stream: 0, wanted: 0 }
+    match move try p.start(rate) {
+        .Ok(_) => p
+        .Err(e) => {
+            p.close()
+            fail NoSound { why: e.why.clone() }
+        }
+    }
+}
+
+priv fn connect() -> std.os.Fd needs { std.sys.Env, std.sys.Unix } fails { NoSound } {
+    let path = if std.sys.Env.var("PULSE_SERVER") is .Some(server) {
+        server.replace("unix:", "")
+    } else {
+        std.path.join(std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", "pulse/native")
+    }
+    // servers on other machines need more than this protocol, so leave those to alsa.
+    if !path.starts_with("/") { fail NoSound { why: "there's no PulseAudio socket" } }
+    try { std.sys.Unix.connect(path)? } catch {
+        std.sys.IoError { .. } => fail NoSound { why: "can't reach PulseAudio at $path" }
+    }
+}
+
+priv fn cookie() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PULSE_COOKIE") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config/pulse/cookie")
+    let bytes: Vec<u8> = std.sys.Fs.read(path) ?? []
+    bytes.resize_u8(COOKIE_BYTES, 0)
+    bytes
+}
+
+priv fn Pulse.start(mut p: Pulse, rate: u32) needs { std.sys.Fs, std.sys.Env } fails { NoSound } {
+    p.begin(COMMAND_AUTH)
+    p.put_u32(PROTOCOL)
+    p.packet.push_byte('x')
+    p.packet.push_u32_be(COOKIE_BYTES.to_u32())
+    p.packet.push_bytes(cookie())
+    p.ask()?
+
+    p.begin(COMMAND_SET_NAME)
+    p.put_properties("application.name")
+    p.ask()?
+
+    p.begin(COMMAND_CREATE_STREAM)
+    p.packet.push_byte('a')
+    p.packet.push_byte(S16LE)
+    p.packet.push_byte(1)
+    p.packet.push_u32_be(rate)
+    // one channel, in the middle.
+    p.packet.push_bytes(b"m\x01\x00")
+    // any output.
+    p.put_u32(NONE)
+    p.packet.push_byte('N')
+    // hold as much as we send, ask for half a second at a time, and start after ten milliseconds.
+    p.put_u32(NONE)
+    p.packet.push_byte('0')
+    p.put_u32(rate)
+    p.put_u32(rate / 50)
+    p.put_u32(NONE)
+    p.put_u32(0)
+    p.packet.push_bytes(b"v\x01")
+    p.packet.push_u32_be(FULL_VOLUME)
+    // nine switches, from "don't remix" to "adjust latency", all off.
+    p.packet.push_str("000000000")
+    p.put_properties("media.name")
+    let reply = p.ask()?
+    p.stream = reply.u32()?
+    let _ = reply.u32()?
+    p.wanted = reply.u32()?.to_u64()
+}
+
+pub fn Pulse.play(mut p: Pulse, samples: [i16]) needs { std.sys.Fs } fails { NoSound } {
+    let at: u64 = 0
+    while at < samples.len() {
+        while p.wanted < 2 { p.wait(NONE)? }
+        let count = std.num.min(std.num.min(samples.len() - at, p.wanted / 2), PACKET_BYTES / 2)
+        p.packet.clear()
+        push_header(mut p.packet, count * 2, p.stream)
+        for x in samples[at..at + count] { p.packet.push_u16_le(x.to_u16()) }
+        p.send()?
+        p.wanted -= count * 2
+        at += count
+    }
+}
+
+pub fn Pulse.finish(move p: Pulse) needs { std.sys.Fs } fails { NoSound } {
+    p.begin(COMMAND_DRAIN)
+    p.put_u32(p.stream)
+    let done = try p.ask()
+    p.close()
+    if done is .Err(e) { fail NoSound { why: e.why.clone() } }
+}
+
+pub fn Pulse.close(move p: Pulse) needs { std.sys.Fs } {
+    let Pulse { socket, .. } = move p
+    std.sys.Fs.close_quiet(move socket)
+}
+
+priv fn push_header(mut packet: std.bytes.Bytes, length: u64, channel: u32) {
+    packet.push_u32_be(length.to_u32())
+    packet.push_u32_be(channel)
+    packet.push_u32_be(0)
+    packet.push_u32_be(0)
+    packet.push_u32_be(0)
+}
+
+/// Starts a command. `ask` fills in its length.
+priv fn Pulse.begin(mut p: Pulse, command: u32) {
+    p.tag += 1
+    p.packet.clear()
+    push_header(mut p.packet, 0, CONTROL)
+    p.put_u32(command)
+    p.put_u32(p.tag)
+}
+
+priv fn Pulse.put_u32(mut p: Pulse, x: u32) {
+    p.packet.push_byte('L')
+    p.packet.push_u32_be(x)
+}
+
+/// A property list that names us as `key`.
+priv fn Pulse.put_properties(mut p: Pulse, key: str) {
+    p.packet.push_byte('P')
+    p.packet.push_byte('t')
+    p.packet.push_str(key)
+    p.packet.push_byte(0)
+    p.put_u32(7)
+    p.packet.push_byte('x')
+    p.packet.push_u32_be(7)
+    p.packet.push_bytes(b"curdle\x00")
+    p.packet.push_byte('N')
+}
+
+priv fn Pulse.send(mut p: Pulse) needs { std.sys.Fs } fails { NoSound } {
+    try { std.sys.Fs.write_all(p.socket, p.packet)? } catch {
+        std.sys.IoError { .. } => fail NoSound { why: "PulseAudio hung up" }
+    }
+}
+
+/// Sends the command and waits for its reply.
+priv fn Pulse.ask(mut p: Pulse) -> Reply needs { std.sys.Fs } fails { NoSound } {
+    p.packet.put_u32_be(0, (p.packet.len() - HEADER_BYTES).to_u32())
+    p.send()?
+    p.wait(p.tag)?
+}
+
+/// What came back from a command, read from the front.
+priv struct Reply { bytes: Vec<u8>, at: u64 }
+
+priv fn Reply.u32(mut r: Reply) -> u32 fails { NoSound } {
+    if r.at + 5 > r.bytes.len() || r.bytes[r.at] != 'L' { fail NoSound { why: "PulseAudio sent something unexpected" } }
+    let x: u32 = 0
+    for k in 1..5u64 { x = x << 8 | r.bytes[r.at + k].to_u32() }
+    r.at += 5
+    x
+}
+
+/// Handles packets until the reply to `tag` comes, or until the server asks for sound if `tag` is `NONE`.
+priv fn Pulse.wait(mut p: Pulse, tag: u32) -> Reply needs { std.sys.Fs } fails { NoSound } {
+    loop {
+        let reply = p.receive()?
+        let command = reply.u32()?
+        let answers = reply.u32()?
+        if command == COMMAND_REQUEST {
+            let _ = reply.u32()?
+            p.wanted += reply.u32()?.to_u64()
+            if tag == NONE { return reply }
+        } else if command == COMMAND_KILLED || command == COMMAND_ERROR {
+            fail NoSound { why: "PulseAudio stopped the sound" }
+        } else if command == COMMAND_REPLY && answers == tag {
+            return reply
+        }
+    }
+}
+
+priv fn Pulse.receive(mut p: Pulse) -> Reply needs { std.sys.Fs } fails { NoSound } {
+    p.fill(HEADER_BYTES)?
+    let length: u64 = 0
+    for k in 0..4u64 { length = length << 8 | p.received.view_of()[k].to_u64() }
+    p.fill(HEADER_BYTES + length)?
+    let bytes = p.received.view_range(HEADER_BYTES, HEADER_BYTES + length).to_vec()
+    p.received.consume(HEADER_BYTES + length)
+    Reply { bytes, at: 0 }
+}
+
+priv fn Pulse.fill(mut p: Pulse, size: u64) needs { std.sys.Fs } fails { NoSound } {
+    while p.received.len() < size {
+        let got = try { std.sys.Fs.read_some(p.socket, mut p.received)? } catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { fail NoSound { why: "PulseAudio hung up" } }
+    }
+}

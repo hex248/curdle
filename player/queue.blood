@@ -1,0 +1,123 @@
+namespace curdle.player
+
+priv const LINEAR_PCM: u32 = 0x6c70636d
+/// Signed whole numbers with no gaps between them.
+priv const PACKED_SIGNED: u32 = 12
+/// Half a second or so of speech in each buffer.
+priv const BUFFER_BYTES: u32 = 32768
+priv const NAP_US: u32 = 5000
+
+/// `AudioStreamBasicDescription`.
+@repr(C) @derive(Copy)
+priv struct SoundFormat {
+    rate: f64
+    format: u32
+    flags: u32
+    packet_bytes: u32
+    packet_frames: u32
+    frame_bytes: u32
+    channels: u32
+    bits: u32
+    reserved: u32
+}
+
+/// The start of `AudioQueueBuffer`.
+@repr(C) @derive(Copy)
+priv struct QueueBuffer {
+    capacity: u32
+    samples: u64
+    bytes: u32
+}
+
+/// `AudioTimeStamp`.
+@repr(C) @derive(Copy)
+priv struct SoundTime {
+    sample: f64
+    rest: [u64; 7]
+}
+
+pub extern service QueueSys {
+    fn create(format: SoundFormat, done: fn(u64, u64, u64) -> (), data: u64, run_loop: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput";
+    fn allocate(queue: u64, bytes: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer";
+    fn enqueue(queue: u64, buffer: u64, packets: u32, descriptions: u64) -> i32 = "AudioQueueEnqueueBuffer";
+    fn start(queue: u64, time: u64) -> i32 = "AudioQueueStart";
+    fn flush(queue: u64) -> i32 = "AudioQueueFlush";
+    fn time(queue: u64, timeline: u64, mut now: SoundTime, broken: u64) -> i32 = "AudioQueueGetCurrentTime";
+    fn dispose(queue: u64, now: u8) -> i32 = "AudioQueueDispose";
+    fn usleep(us: u32) -> i32 = "usleep";
+    fn read_buffer(mut header: QueueBuffer, buffer: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn write_buffer(buffer: u64, header: QueueBuffer, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn write_samples(place: u64, @ptr samples: [i16], bytes: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+/// The queue insists on being told where to report each buffer it finishes. `AudioQueue.play` goes by the clock instead.
+priv fn buffer_done(data: u64, queue: u64, buffer: u64) {}
+
+/// Plays through a ring of buffers, reusing each once the clock says it's been heard.
+pub linear struct AudioQueue {
+    priv queue: u64
+    priv buffers: [u64; 4]
+    /// The sample each buffer ends on.
+    priv ends: [f64; 4]
+    priv next: u64
+    priv sent: f64
+}
+
+pub fn AudioQueue.open(rate: u32) -> AudioQueue needs { QueueSys } fails { NoSound } {
+    if !(std.os.target() is .MacOs) { fail NoSound { why: "there's no AudioQueue here" } }
+    let format = SoundFormat {
+        rate: rate.to_f64(), format: LINEAR_PCM, flags: PACKED_SIGNED
+        packet_bytes: 2, packet_frames: 1, frame_bytes: 2, channels: 1, bits: 16, reserved: 0
+    }
+    let queue: u64 = 0
+    if QueueSys.create(format, buffer_done, 0, 0, 0, 0, mut queue) != 0 { fail NoSound { why: "there's no sound output" } }
+    let buffers: [u64; 4] = [0; 4]
+    let ready = true
+    for i in 0..buffers.len() {
+        if QueueSys.allocate(queue, BUFFER_BYTES, mut buffers[i]) != 0 { ready = false }
+    }
+    if !ready || QueueSys.start(queue, 0) != 0 {
+        let _ = QueueSys.dispose(queue, 1)
+        fail NoSound { why: "the sound output won't start" }
+    }
+    AudioQueue { queue, buffers, ends: [0.0; 4], next: 0, sent: 0.0 }
+}
+
+pub fn AudioQueue.play(mut q: AudioQueue, samples: [i16]) needs { QueueSys } fails { NoSound } {
+    if !(std.os.target() is .MacOs) { return }
+    let size = std.ffi.CSize.from_u64(std.mem.size_of<QueueBuffer>())
+    let at: u64 = 0
+    while at < samples.len() {
+        let count = std.num.min(samples.len() - at, BUFFER_BYTES.to_u64() / 2)
+        q.wait_until(q.ends[q.next])
+        let buffer = q.buffers[q.next]
+        let header = QueueBuffer { capacity: 0, samples: 0, bytes: 0 }
+        let _ = QueueSys.read_buffer(mut header, buffer, size)
+        let _ = QueueSys.write_samples(header.samples, samples[at..at + count], std.ffi.CSize.from_u64(count * 2))
+        header.bytes = (count * 2).to_u32()
+        let _ = QueueSys.write_buffer(buffer, header, size)
+        if QueueSys.enqueue(q.queue, buffer, 0, 0) != 0 { fail NoSound { why: "the sound output stopped" } }
+        q.sent += count.to_f64()
+        q.ends[q.next] = q.sent
+        q.next = (q.next + 1) % q.buffers.len()
+        at += count
+    }
+}
+
+pub fn AudioQueue.finish(move q: AudioQueue) needs { QueueSys } {
+    if std.os.target() is .MacOs {
+        let _ = QueueSys.flush(q.queue)
+        q.wait_until(q.sent)
+        let _ = QueueSys.dispose(q.queue, 1)
+    }
+    let AudioQueue { .. } = move q
+}
+
+/// Waits until `sample` has been heard.
+priv fn AudioQueue.wait_until(q: AudioQueue, sample: f64) needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return }
+    let now = SoundTime { sample: 0.0, rest: [0; 7] }
+    while now.sample < sample && QueueSys.time(q.queue, 0, mut now, 0) == 0 {
+        if now.sample < sample { let _ = QueueSys.usleep(NAP_US) }
+    }
+}

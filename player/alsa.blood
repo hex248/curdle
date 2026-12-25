@@ -1,0 +1,67 @@
+namespace curdle.player
+
+priv const RTLD_NOW: i32 = 2
+priv const S16_LE: i32 = 2
+priv const INTERLEAVED: i32 = 3
+priv const LATENCY_US: u32 = 100000
+
+/// ALSA, loaded only if it's needed so the program runs without it.
+pub extern service AlsaSys {
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    @indirect fn open(f: u64, mut device: u64, name: std.ffi.CStr, stream: i32, mode: i32) -> i32;
+    @indirect fn set(f: u64, device: u64, format: i32, access: i32, channels: u32, rate: u32, resample: i32, latency: u32) -> i32;
+    @indirect fn write(f: u64, device: u64, @ptr samples: [i16], frames: u64) -> i64;
+    @indirect fn recover(f: u64, device: u64, error: i32, silent: i32) -> i32;
+    @indirect fn one(f: u64, device: u64) -> i32;
+}
+
+pub linear struct Alsa {
+    priv device: u64
+    priv write: u64
+    priv recover: u64
+    priv drain: u64
+    priv close: u64
+}
+
+pub fn Alsa.open(rate: u32) -> Alsa needs { AlsaSys } fails { NoSound } {
+    if !(std.os.target() is .Linux) { fail NoSound { why: "there's no ALSA here" } }
+    let library = AlsaSys.dlopen(c"libasound.so.2", RTLD_NOW)
+    if library == 0 { fail NoSound { why: "can't find PulseAudio, PipeWire or ALSA" } }
+    let open = AlsaSys.dlsym(library, c"snd_pcm_open")
+    let set = AlsaSys.dlsym(library, c"snd_pcm_set_params")
+    let write = AlsaSys.dlsym(library, c"snd_pcm_writei")
+    let recover = AlsaSys.dlsym(library, c"snd_pcm_recover")
+    let drain = AlsaSys.dlsym(library, c"snd_pcm_drain")
+    let close = AlsaSys.dlsym(library, c"snd_pcm_close")
+    if open == 0 || set == 0 || write == 0 || recover == 0 || drain == 0 || close == 0 {
+        fail NoSound { why: "this version of ALSA is missing something" }
+    }
+    let device: u64 = 0
+    if AlsaSys.open(open, mut device, c"default", 0, 0) < 0 { fail NoSound { why: "ALSA has no default output" } }
+    if AlsaSys.set(set, device, S16_LE, INTERLEAVED, 1, rate, 1, LATENCY_US) < 0 {
+        let _ = AlsaSys.one(close, device)
+        fail NoSound { why: "the ALSA output won't play speech" }
+    }
+    Alsa { device, write, recover, drain, close }
+}
+
+pub fn Alsa.play(mut a: Alsa, samples: [i16]) needs { AlsaSys } fails { NoSound } {
+    if !(std.os.target() is .Linux) { return }
+    let at: u64 = 0
+    while at < samples.len() {
+        let done = AlsaSys.write(a.write, a.device, samples[at..], samples.len() - at)
+        if done >= 0 {
+            at += done.to_u64()
+        } else if AlsaSys.recover(a.recover, a.device, done.to_i32(), 1) < 0 {
+            fail NoSound { why: "the ALSA output stopped" }
+        }
+    }
+}
+
+pub fn Alsa.finish(move a: Alsa) needs { AlsaSys } {
+    let Alsa { device, drain, close, .. } = move a
+    if !(std.os.target() is .Linux) { return }
+    let _ = AlsaSys.one(drain, device)
+    let _ = AlsaSys.one(close, device)
+}

@@ -1,0 +1,57 @@
+namespace curdle.player
+
+/// Nothing could play sound.
+pub struct NoSound { why: str }
+
+/// The computer's speakers. Finish it to hear everything it was given.
+pub linear enum Player {
+    Pulse { stream: Pulse }
+    Alsa { device: Alsa }
+    Queue { queue: AudioQueue }
+}
+
+/// Opens the default output for mono 16-bit samples.
+pub fn open(rate: u32) -> Player needs { std.sys.Fs, std.sys.Env, std.sys.Unix, AlsaSys, QueueSys } fails { NoSound } {
+    if std.os.target() is .MacOs { return Player.Queue(AudioQueue.open(rate)?) }
+    match move try Pulse.open(rate) {
+        .Ok(stream) => return Player.Pulse(move stream)
+        .Err(_) => {}
+    }
+    Player.Alsa(Alsa.open(rate)?)
+}
+
+/// Plays `samples` after whatever is already waiting, and hands the player back once there's room for more.
+pub fn Player.play(move p: Player, samples: [i16]) -> Player needs { std.sys.Fs, AlsaSys, QueueSys } fails { NoSound } {
+    match move p {
+        .Pulse(stream) => {
+            if (try stream.play(samples)) is .Err(e) {
+                stream.close()
+                fail NoSound { why: e.why.clone() }
+            }
+            Player.Pulse(move stream)
+        }
+        .Alsa(device) => {
+            if (try device.play(samples)) is .Err(e) {
+                device.finish()
+                fail NoSound { why: e.why.clone() }
+            }
+            Player.Alsa(move device)
+        }
+        .Queue(queue) => {
+            if (try queue.play(samples)) is .Err(e) {
+                queue.finish()
+                fail NoSound { why: e.why.clone() }
+            }
+            Player.Queue(move queue)
+        }
+    }
+}
+
+/// Waits for the last sample to be heard, then lets go of the output.
+pub fn Player.finish(move p: Player) needs { std.sys.Fs, AlsaSys, QueueSys } fails { NoSound } {
+    match move p {
+        .Pulse(stream) => stream.finish()?
+        .Alsa(device) => device.finish()
+        .Queue(queue) => queue.finish()
+    }
+}

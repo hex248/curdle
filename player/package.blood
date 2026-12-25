@@ -1,0 +1,9 @@
+/// Plays mono 16-bit sound on the default output: PulseAudio or PipeWire, else ALSA, on Linux; AudioQueue on macOS.
+Package {
+    name: "curdle.player"
+    caps: [.Fs, .Env, .Net, .Clock]
+    ffi: Ffi {
+        symbols: ["@indirect", "dlopen", "dlsym", "AudioQueue*", "usleep", "memcpy"]
+        macos: Link { frameworks: ["AudioToolbox"] }
+    }
+}
