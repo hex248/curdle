@@ -1,0 +1,126 @@
+namespace curdle.lexicon
+
+/// One letter in one word: what a tree can ask about it, and the rank of the right label.
+@derive(Copy)
+pub struct Sample {
+    features: [u8; 12]
+    rank: u8
+}
+
+/// What a mistake and a question cost in the finished file, in bits. A branch stays only if it pays for itself.
+priv const MISTAKE_BITS: f64 = 30.0
+priv const QUESTION_BITS: f64 = 34.0
+priv const VALUES: u64 = 128
+
+/// Scratch counters, kept between nodes because clearing them costs more than small nodes do.
+priv struct Tally {
+    ranks: u64
+    /// By feature, answer and rank.
+    counts: Vec<u32>
+    totals: Vec<u32>
+    node: Vec<u32>
+}
+
+priv struct Question { feature: u64, value: u8, gain: f64 }
+
+priv struct Grown { bits: f64, bytes: Vec<u8> }
+
+/// Grows the tree for one letter and packs it the way `curdle.Rules` reads it.
+pub fn grow_tree(mut samples: Vec<Sample>, ranks: u64) -> Vec<u8> {
+    if samples.len() == 0 { return [curdle.FEATURES.to_u8()] }
+    let tally = Tally {
+        ranks
+        counts: Vec.filled(curdle.FEATURES * VALUES * ranks, 0)
+        totals: Vec.filled(curdle.FEATURES * VALUES, 0)
+        node: Vec.filled(ranks, 0)
+    }
+    let count = samples.len()
+    grow(mut samples, 0, count, mut tally).bytes
+}
+
+priv fn grow(mut samples: Vec<Sample>, from: u64, to: u64, mut tally: Tally) -> Grown {
+    for r in 0..tally.ranks { tally.node[r] = 0 }
+    for i in from..to { tally.node[samples[i].rank.to_u64()] += 1 }
+    let common: u64 = 0
+    for r in 0..tally.ranks {
+        if tally.node[r] > tally.node[common] { common = r }
+    }
+    let mistakes = (to - from) - tally.node[common].to_u64()
+    let leaf = Grown { bits: 8.0 + mistakes.to_f64() * MISTAKE_BITS, bytes: [(curdle.FEATURES + common).to_u8()] }
+    // splitting costs at least one question, so it can't pay unless it could fix enough mistakes.
+    if mistakes.to_f64() * MISTAKE_BITS <= QUESTION_BITS { return leaf }
+
+    let .Some(q) = best_question(samples, from, to, mut tally) else { return leaf }
+    let middle = from
+    for i in from..to {
+        if curdle.answers(samples[i].features[q.feature], q.value) {
+            samples.swap(i, middle)
+            middle += 1
+        }
+    }
+    let yes = grow(mut samples, from, middle, mut tally)
+    let no = grow(mut samples, middle, to, mut tally)
+    let bits = QUESTION_BITS - 8.0 + yes.bits + no.bits
+    if bits >= leaf.bits { return leaf }
+    let bytes: Vec<u8> = [q.feature.to_u8(), q.value]
+    push_varint(mut bytes, yes.bytes.len())
+    bytes.append_copy(yes.bytes)
+    bytes.append_copy(no.bytes)
+    Grown { bits, bytes }
+}
+
+pub fn push_varint(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 128 {
+        out.push((left & 127).to_u8() | 128)
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+@inline
+priv fn weight(n: u32) -> f64 { if n == 0 { 0.0 } else { n.to_f64() * std.f64.log2(n.to_f64()) } }
+
+/// The question whose answer says most about the label.
+priv fn best_question(samples: Vec<Sample>, from: u64, to: u64, mut tally: Tally) -> Option<Question> {
+    let ranks = tally.ranks
+    let present = [r for r in 0..ranks if tally.node[r] > 0]
+    for i in from..to {
+        let s = samples[i]
+        for f in 0..curdle.FEATURES {
+            let at = f * VALUES + s.features[f].to_u64()
+            tally.counts[at * ranks + s.rank.to_u64()] += 1
+            tally.totals[at] += 1
+            if f < curdle.FEATURE_LAST {
+                for c in 0..curdle.CLASSES {
+                    if curdle.answers(s.features[f], curdle.CLASS_BASE + c.to_u8()) {
+                        let class = f * VALUES + curdle.CLASS_BASE.to_u64() + c
+                        tally.counts[class * ranks + s.rank.to_u64()] += 1
+                        tally.totals[class] += 1
+                    }
+                }
+            }
+        }
+    }
+    let all = (to - from).to_u32()
+    let whole = weight(all)
+    for r in present { whole -= weight(tally.node[r]) }
+    let best = Question { feature: 0, value: 0, gain: 1.0e-6 }
+    for at in 0..tally.totals.len() {
+        let yes = tally.totals[at]
+        if yes == 0 { continue }
+        if yes < all {
+            let split = weight(yes) + weight(all - yes)
+            for r in present {
+                let n = tally.counts[at * ranks + r]
+                split -= weight(n) + weight(tally.node[r] - n)
+            }
+            if whole - split > best.gain {
+                best = Question { feature: at / VALUES, value: (at % VALUES).to_u8(), gain: whole - split }
+            }
+        }
+        tally.totals[at] = 0
+        for r in present { tally.counts[at * ranks + r] = 0 }
+    }
+    if best.gain > 1.0e-6 { .Some(best) } else { .None }
+}

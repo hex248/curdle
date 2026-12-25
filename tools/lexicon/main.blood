@@ -1,0 +1,83 @@
+namespace curdle.lexicon
+
+priv const USAGE: str = "usage: lexicon CMUDICT [OUT]\n\nTrains on the dictionary and writes the engine's tables to OUT. Without OUT, holds back a tenth of the words and\nreports how well the rules guess them.\n"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 || args.len() > 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try {
+        let entries = read_dictionary(std.sys.Fs.read_text(args[0])?)
+        if args.len() == 1 {
+            std.sys.Stdio.write_out(held_out(entries))?
+        } else {
+            let t = train(entries)
+            let (wrong, lost) = store_exceptions(mut t, entries)
+            std.sys.write_text(args[1], source(t))?
+            std.sys.Stdio.write_out("${entries.len()} words: $wrong exceptions, ${lost.len()} left out\ntrees ${t.trees.len()} bytes, labels ${t.labels.len()}, exceptions ${t.blocks.len()}\nleft out: ${std.text.join(lost, " ")}\n")?
+        }
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("can't read or write $path")
+            1
+        }
+        Malformed { .. } => {
+            std.sys.Stdio.eprintln("the dictionary isn't UTF-8")
+            1
+        }
+    }
+}
+
+priv fn held_out(entries: Vec<Entry>) -> str {
+    let known: Vec<Entry> = []
+    let unseen: Vec<Entry> = []
+    for i in 0..entries.len() {
+        let copy = Entry { word: entries[i].word.clone(), phones: entries[i].phones.clone() }
+        if i % 10 == 3 { unseen.push(copy) } else { known.push(copy) }
+    }
+    let t = train(known)
+    let exact: u64 = 0
+    let sounds: u64 = 0
+    for e in unseen {
+        let said: Vec<u8> = []
+        t.rules().spell(std.bytes.of_str(e.word), 0, b"", mut said)
+        if said == e.phones { exact += 1 }
+        if [curdle.sound(p) for p in said] == [curdle.sound(p) for p in e.phones] { sounds += 1 }
+    }
+    "${unseen.len()} unseen words: ${exact * 100 / unseen.len()}% exact, ${sounds * 100 / unseen.len()}% right apart from stress\ntrees ${t.trees.len()} bytes\n"
+}
+
+/// The tables as a Blood file.
+priv fn source(t: Tables) -> str {
+    let out = "namespace curdle\n\n// written by tools/lexicon from the CMU Pronouncing Dictionary. see LICENSE-CMUDICT.\n"
+    push_bytes_const(mut out, "LABELS", t.labels)
+    push_words_const(mut out, "LABEL_AT", t.label_at)
+    push_bytes_const(mut out, "TREES", t.trees)
+    push_words_const(mut out, "ROOTS", t.roots)
+    push_bytes_const(mut out, "EXCEPTION_BLOCKS", t.blocks)
+    push_words_const(mut out, "EXCEPTION_AT", t.block_at)
+    out
+}
+
+priv fn push_bytes_const(mut out: str, name: str, data: Vec<u8>) {
+    let digits = "0123456789abcdef"
+    out.push("\npriv const $name: [u8; ${data.len()}] = b\"")
+    for b in data {
+        out.push("\\x")
+        out.push(digits[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+        out.push(digits[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+    }
+    out.push("\"\n")
+}
+
+priv fn push_words_const(mut out: str, name: str, data: Vec<u32>) {
+    out.push("\npriv const $name: [u32; ${data.len()}] = [")
+    for i in 0..data.len() {
+        if i > 0 { out.push(", ") }
+        out.push_u64(data[i].to_u64())
+    }
+    out.push("]\n")
+}

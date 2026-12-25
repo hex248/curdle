@@ -1,0 +1,180 @@
+namespace curdle.lexicon
+
+/// Everything the engine embeds, built up in memory.
+pub struct Tables {
+    labels: Vec<u8>
+    label_at: Vec<u32>
+    trees: Vec<u8>
+    roots: Vec<u32>
+    blocks: Vec<u8>
+    block_at: Vec<u32>
+}
+
+pub fn Tables.rules(t: Tables) -> curdle.Rules from { t } {
+    curdle.Rules { labels: t.labels, label_at: t.label_at, trees: t.trees, roots: t.roots }
+}
+
+pub fn Tables.exceptions(t: Tables) -> curdle.Exceptions from { t } {
+    curdle.Exceptions { blocks: t.blocks, block_at: t.block_at }
+}
+
+/// Learns spelling rules from `entries`.
+pub fn train(entries: Vec<Entry>) -> Tables {
+    let lessons: Vec<Entry> = [Entry { word: e.word.clone(), phones: e.phones.clone() } for e in entries if !e.word.contains("'")]
+    let labels = align(lessons)
+    let t = Tables { labels: [], label_at: [], trees: [], roots: [], blocks: [], block_at: [] }
+    let ranks = rank_labels(lessons, labels, mut t)
+    let samples: Vec<Vec<Sample>> = [[] for _ in 0..curdle.LETTERS]
+    for i in 0..lessons.len() {
+        let word = std.bytes.of_str(lessons[i].word)
+        let state = curdle.Spelling {}
+        for at in 0..labels[i].len() {
+            let letter = curdle.letter_code(word[at]).to_u64()
+            let features: [u8; 12] = [0; 12]
+            for f in 0..curdle.FEATURES { features[f] = curdle.feature(word, at, state, f) }
+            let label = labels[i][at]
+            samples[letter].push(Sample { features, rank: ranks[letter].get(label) ?? 0 })
+            speak_label(mut state, label)
+        }
+    }
+    for letter in 0..curdle.LETTERS {
+        t.roots.push(t.trees.len().to_u32())
+        t.trees.append_copy(grow_tree(mut samples[letter], ranks[letter].len()))
+    }
+    t
+}
+
+pub fn speak_label(mut state: curdle.Spelling, label: u32) {
+    for k in 0..curdle.LABEL_BYTES {
+        let code = (label >> (8 * k).to_u32() & 255).to_u8()
+        if code != 0 { state.speak(code) }
+    }
+}
+
+/// Numbers each letter's labels from most to least common, and writes them to the tables.
+priv fn rank_labels(entries: Vec<Entry>, labels: Vec<Vec<u32>>, mut t: Tables) -> Vec<Map<u32, u8>> {
+    let counts: Vec<Map<u32, u64>> = [Map.new() for _ in 0..curdle.LETTERS]
+    for i in 0..entries.len() {
+        for at in 0..labels[i].len() {
+            let letter = curdle.letter_code(entries[i].word.byte(at)).to_u64()
+            let seen = counts[letter].get(labels[i][at]) ?? 0
+            counts[letter].insert(labels[i][at], seen + 1)
+        }
+    }
+    let ranks: Vec<Map<u32, u8>> = []
+    for letter in 0..curdle.LETTERS {
+        let common: Vec<(u32, u64)> = []
+        counts[letter].for_each { label, n => common.push((label, n)) }
+        // a leaf stores its rank in what's left of a byte.
+        common.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+        common.truncate(256 - curdle.FEATURES)
+        t.label_at.push((t.labels.len() / curdle.LABEL_BYTES).to_u32())
+        let by_label: Map<u32, u8> = Map.new()
+        if common.len() == 0 { common.push((0, 0)) }
+        for r in 0..common.len() {
+            by_label.insert(common[r].0, r.to_u8())
+            for k in 0..curdle.LABEL_BYTES { t.labels.push((common[r].0 >> (8 * k).to_u32() & 255).to_u8()) }
+        }
+        ranks.push(by_label)
+    }
+    t.label_at.push((t.labels.len() / curdle.LABEL_BYTES).to_u32())
+    ranks
+}
+
+/// The fewest corrections that make the rules say `phones`, or `.None` if no labels can.
+priv fn corrections(t: Tables, word: [u8], phones: Vec<u8>) -> Option<Vec<(u64, u8)>> {
+    let rules = t.rules()
+    // the best way to have said the first `j` sounds after each letter, with the state the rules see there.
+    let row: Vec<Option<Path>> = [.None for _ in 0..phones.len() + 1]
+    row[0] = .Some(Path { state: curdle.Spelling {}, fixes: [] })
+    for at in 0..word.len() {
+        let letter = curdle.letter_code(word[at]).to_u64()
+        let next: Vec<Option<Path>> = [.None for _ in 0..phones.len() + 1]
+        for j in 0..row.len() {
+            let .Some(here) = row[j] else { continue }
+            let guess = rules.predict(word, at, here.state)
+            for rank in 0..(t.label_at[letter + 1] - t.label_at[letter]).to_u64() {
+                let label = (t.label_at[letter].to_u64() + rank) * curdle.LABEL_BYTES
+                let state = here.state
+                let size: u64 = 0
+                let fits = true
+                for k in 0..curdle.LABEL_BYTES {
+                    let code = t.labels[label + k]
+                    if code == 0 { break }
+                    if j + size >= phones.len() || phones[j + size] != code {
+                        fits = false
+                        break
+                    }
+                    state.speak(code)
+                    size += 1
+                }
+                if !fits { continue }
+                let changed = rank != guess.to_u64()
+                let cost = here.fixes.len() + (if changed { 1 } else { 0 })
+                if next[j + size] is .Some(old) && old.fixes.len() <= cost { continue }
+                let fixes = here.fixes.clone()
+                if changed { fixes.push((at, rank.to_u8())) }
+                next[j + size] = .Some(Path { state, fixes })
+            }
+        }
+        row = next
+    }
+    if row[phones.len()] is .Some(done) { .Some(done.fixes.clone()) } else { .None }
+}
+
+priv struct Path { state: curdle.Spelling, fixes: Vec<(u64, u8)> }
+
+/// Stores every word the rules get wrong. Returns how many there were, and the words that can't be stored.
+pub fn store_exceptions(mut t: Tables, entries: Vec<Entry>) -> (u64, Vec<str>) {
+    let words: Vec<(str, Vec<(u64, u8)>)> = []
+    let lost: Vec<str> = []
+    // words with an apostrophe build on others, so those have to be stored first.
+    for possessive in [false, true] {
+        let later: Vec<(str, Vec<(u64, u8)>)> = []
+        for e in entries {
+            if e.word.contains("'") != possessive { continue }
+            let word = std.bytes.of_str(e.word)
+            let said: Vec<u8> = []
+            curdle.pronounce_with(t.rules(), t.exceptions(), word, mut said)
+            if said == e.phones { continue }
+            match corrections(t, word, e.phones) {
+                .Some(fixes) => later.push((e.word.clone(), fixes.clone()))
+                .None => lost.push(e.word.clone())
+            }
+        }
+        words.append_move(move later)
+        words.sort_by { a, b => a.0.cmp(b.0) }
+        pack_exceptions(mut t, words)
+    }
+    (words.len(), lost)
+}
+
+priv fn pack_exceptions(mut t: Tables, words: Vec<(str, Vec<(u64, u8)>)>) {
+    t.blocks = []
+    t.block_at = []
+    for i in 0..words.len() {
+        let word = std.bytes.of_str(words[i].0)
+        let shared: u64 = 0
+        if i % curdle.BLOCK_WORDS == 0 {
+            t.block_at.push(t.blocks.len().to_u32())
+        } else {
+            shared = std.bytes.common_prefix_len(std.bytes.of_str(words[i - 1].0), word)
+        }
+        let fixes = words[i].1.clone()
+        let more = fixes.len() >= curdle.FIX_COUNT_MORE.to_u64()
+        let count = if more { curdle.FIX_COUNT_MORE } else { fixes.len().to_u8() }
+        t.blocks.push((shared.to_u8() << curdle.FIX_COUNT_BITS) | count)
+        if more { t.blocks.push(fixes.len().to_u8()) }
+        for k in shared..word.len() {
+            t.blocks.push(if k + 1 == word.len() { word[k] | curdle.WORD_END } else { word[k] })
+        }
+        let next: u64 = 0
+        for (at, rank) in fixes {
+            let gap = std.num.min(at - next, curdle.FIX_GAP_MORE.to_u64())
+            t.blocks.push((gap.to_u8() << curdle.FIX_RANK_BITS) | std.num.min(rank, curdle.FIX_RANK_MORE))
+            if gap == curdle.FIX_GAP_MORE.to_u64() { t.blocks.push((at - next).to_u8()) }
+            if rank >= curdle.FIX_RANK_MORE { t.blocks.push(rank) }
+            next = at + 1
+        }
+    }
+}

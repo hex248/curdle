@@ -1,0 +1,98 @@
+namespace curdle.lexicon
+
+priv const CHUNKS: u64 = 1 << 18
+priv const ROUNDS: u64 = 8
+priv const FAR: f32 = -1.0e9
+
+/// Works out which letters make which sounds, by guessing and refining until the guesses agree across the dictionary.
+/// Each entry gets one label per letter: up to three sounds packed into a `u32`, or nothing if it can't be aligned.
+pub fn align(entries: Vec<Entry>) -> Vec<Vec<u32>> {
+    let scores: Vec<f32> = Vec.filled(curdle.LETTERS * CHUNKS, 0.0)
+    let labels: Vec<Vec<u32>> = []
+    for round in 0..ROUNDS {
+        let counts: Vec<f32> = Vec.filled(curdle.LETTERS * CHUNKS, 0.0)
+        labels = []
+        for e in entries {
+            let found = best_path(e, scores, round == 0)
+            for i in 0..found.len() {
+                counts[slot(e.word.byte(i), unstressed(found[i]))] += 1.0
+            }
+            labels.push(found)
+        }
+        score(counts, mut scores)
+    }
+    labels
+}
+
+@inline
+priv fn slot(letter: u8, chunk: u32) -> u64 { curdle.letter_code(letter).to_u64() * CHUNKS + chunk.to_u64() }
+
+/// Up to three stressless sounds, six bits each.
+priv fn unstressed(label: u32) -> u32 { (label & 63) | ((label >> 8 & 63) << 6) | ((label >> 16 & 63) << 12) }
+
+/// Packs `size` sounds from `at`.
+priv fn chunk(phones: Vec<u8>, at: u64, size: u64) -> u32 {
+    let label: u32 = 0
+    for k in 0..size { label |= phones[at + k].to_u32() << (8 * k).to_u32() }
+    label
+}
+
+priv fn score(counts: Vec<f32>, mut scores: Vec<f32>) {
+    for letter in 0..curdle.LETTERS {
+        let total: f32 = 1.0
+        for c in 0..CHUNKS { total += counts[letter * CHUNKS + c] }
+        for c in 0..CHUNKS {
+            scores[letter * CHUNKS + c] = std.f32.ln((counts[letter * CHUNKS + c] + 0.01) / total)
+        }
+    }
+}
+
+/// How plausible it is that a letter makes these sounds before anything has been counted.
+priv fn prior(letter: u8, phones: Vec<u8>, at: u64, size: u64) -> f32 {
+    if size == 0 { return -2.0 }
+    let vowel_letter = curdle.answers(curdle.letter_code(letter), curdle.CLASS_BASE)
+    let agree: f32 = 0.0
+    for k in 0..size {
+        if curdle.is_vowel(curdle.sound(phones[at + k])) != vowel_letter { agree -= 3.0 }
+    }
+    agree - 4.0 * (size - 1).to_f32()
+}
+
+priv fn best_path(e: Entry, scores: Vec<f32>, first: bool) -> Vec<u32> {
+    let n = e.word.len()
+    let m = e.phones.len()
+    let wide = m + 1
+    let best: Vec<f32> = Vec.filled((n + 1) * wide, FAR)
+    let from: Vec<u8> = Vec.filled((n + 1) * wide, 0)
+    best[0] = 0.0
+    for i in 0..n {
+        let letter = e.word.byte(i)
+        for j in 0..wide {
+            let here = best[i * wide + j]
+            if here <= FAR { continue }
+            for size in 0..4u64 {
+                if j + size > m { break }
+                let step = if first {
+                    prior(letter, e.phones, j, size)
+                } else {
+                    scores[slot(letter, unstressed(chunk(e.phones, j, size)))] - (if size > 1 { size.to_f32() } else { 0.0 })
+                }
+                let to = (i + 1) * wide + j + size
+                if here + step > best[to] {
+                    best[to] = here + step
+                    from[to] = size.to_u8()
+                }
+            }
+        }
+    }
+    if best[n * wide + m] <= FAR { return [] }
+    let labels: Vec<u32> = Vec.filled(n, 0)
+    let j = m
+    for back in 0..n {
+        let i = n - back
+        let size = from[i * wide + j].to_u64()
+        j -= size
+        labels[i - 1] = chunk(e.phones, j, size)
+    }
+    labels
+}

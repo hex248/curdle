@@ -1,0 +1,44 @@
+namespace curdle.lexicon
+
+/// A word from the dictionary and its sounds, with stress.
+pub struct Entry {
+    word: str
+    phones: Vec<u8>
+}
+
+/// Reads `cmudict.dict`, keeping each word's first pronunciation. Words with digits, dots or hyphens are left out,
+/// because the engine never looks them up.
+pub fn read_dictionary(text: str) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    for line in text.lines() {
+        let word = ""
+        let phones: Vec<u8> = []
+        let usable = true
+        for field in line.split(" ") {
+            if field.starts_with("#") { break }
+            if field.len() == 0 { continue }
+            if word.len() == 0 {
+                word = field.clone()
+                for i in 0..word.len() {
+                    if curdle.letter_code(word.byte(i)) == 0 { usable = false }
+                }
+            } else {
+                phones.push(phone_code(field))
+            }
+        }
+        if usable && word.len() > 0 && word.len() <= curdle.LONGEST_WORD && phones.len() > 0 {
+            entries.push(Entry { word, phones })
+        }
+    }
+    entries.sort_by { a, b => a.word.cmp(b.word) }
+    entries
+}
+
+/// "AE1" as one byte.
+priv fn phone_code(name: str) -> u8 {
+    let last = name.byte(name.len() - 1)
+    if last >= '0' && last <= '2' {
+        return curdle.stressed(curdle.phone_named(name[..name.len() - 1]), last - '0')
+    }
+    curdle.phone_named(name)
+}

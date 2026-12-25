@@ -1,0 +1,7 @@
+/// Builds the pronunciation tables in `engine/lexicon_data.blood` from the CMU Pronouncing Dictionary.
+Package {
+    name: "curdle.lexicon"
+    entry: "curdle.lexicon.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "curdle", source: .Path { path: "../../engine" } }]
+}
