@@ -1,0 +1,7 @@
+/// The engine as a WebAssembly module, for the page beside it.
+Package {
+    name: "curdle.web"
+    caps: []
+    deps: [Dep { name: "curdle", source: .Path { path: "../engine" } }]
+    ffi: Ffi { symbols: ["curdle_*"] }
+}

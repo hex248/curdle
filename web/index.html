@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>curdle</title>
+    <link rel="stylesheet" href="./page.css" />
+  </head>
+  <body>
+    <main>
+      <h1>curdle</h1>
+      <form id="form">
+        <label for="text">Message</label>
+        <textarea id="text" rows="6">Good evening. I have fifty voices, and not one of them has ever drawn breath.</textarea>
+        <div class="row">
+          <div class="field">
+            <label for="voice">Voice</label>
+            <select id="voice"></select>
+          </div>
+          <div class="field">
+            <label for="rate">Speed: <output id="rate-value" for="rate">175</output> words a minute</label>
+            <input id="rate" type="range" min="80" max="450" step="5" value="175" />
+          </div>
+        </div>
+        <button id="speak" type="submit" disabled>Speak</button>
+        <p id="status" role="status"></p>
+      </form>
+    </main>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

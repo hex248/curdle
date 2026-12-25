@@ -1,0 +1,49 @@
+namespace curdle.web
+
+/// Starts speaking `text`, which is UTF-8, with the voice at `voice` in the list. Zero if there's no such voice.
+@export("curdle_open")
+pub fn open(text: [u8], voice: u32, words_a_minute: f32) -> u64 {
+    if voice.to_u64() >= curdle.VOICES.len() { return 0 }
+    let speech = curdle.Speech.new(text, curdle.VOICES[voice.to_u64()], words_a_minute)
+    std.hot.box_new<Open>(Open { speech, samples: [], sent: 0 })
+}
+
+/// A text being spoken, and the part of its last clause the page hasn't taken yet.
+priv struct Open {
+    speech: curdle.Speech
+    samples: Vec<i16>
+    sent: u64
+}
+
+/// Fills `out` with sound and returns how many samples it wrote. Less than `out` holds means that's the end.
+@export("curdle_read")
+pub fn read(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(o) = std.hot.try_box_take<Open>(handle) else { return 0 }
+    defer { std.hot.box_put<Open>(handle, move o) }
+    let count: u64 = 0
+    while count < out.len() {
+        if o.sent == o.samples.len() {
+            o.samples.clear()
+            o.sent = 0
+            if !o.speech.next(mut o.samples) { break }
+            continue
+        }
+        out[count] = o.samples[o.sent].to_f32() / 32768.0
+        o.sent += 1
+        count += 1
+    }
+    count.to_u32()
+}
+
+@export("curdle_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Open>(handle) }
+
+/// Writes each voice's name and locale on a line of its own, and returns the length, which may be more than fits.
+@export("curdle_voices")
+pub fn voices(mut out: [u8]) -> u32 {
+    let text = ""
+    for v in curdle.VOICES { text.push("${v.name}\t${v.accent.locale()}\n") }
+    let bytes: [u8] = text
+    for i in 0..std.num.min(bytes.len(), out.len()) { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
