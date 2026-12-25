@@ -54,6 +54,21 @@ const WALL_Z = -12.4;
 const STEPS = 240;
 /** Seconds of catching up allowed after a slow frame. */
 const LONGEST_FRAME = 0.05;
+/** Milliseconds between frames that count as struggling, and how long that can go on before the picture stops moving. */
+const STRUGGLING = 100;
+const PATIENCE = 3000;
+/** Names of renderers that don't use a graphics card. */
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
+/** Where the camera stands before it sways. */
+const EYE = new Vector3(0, 1.62, 5.3);
+/** The pool's mesh, and the nearest part of it that's ever in view. */
+const ACROSS = 400;
+const ROWS = 220;
+const NEAREST = 3;
+/** Corners of stone that are sorted together. */
+const RUN = 96;
+/** How far above the horizon the reflection is drawn, as a share of its height, for ripples and blur to reach into. */
+const SPARE = 0.12;
 const MOST_PIXELS = 2_600_000;
 /** Places the vault leaks from, how many seconds each takes to drip, and how many drips before it moves. */
 const LEAKS = 34;
@@ -187,7 +202,8 @@ void main() {
   slope += 0.010 * vec2(sin(p.x * 1.9 + p.y * 0.9 + t) + sin(p.y * 3.1 - t * 0.8), sin(p.y * 2.3 - p.x * 0.7 + t * 0.7) + sin(p.x * 3.7 + p.y + t * 1.1));
 
   float clot = smoothstep(0.1, 0.32, here.a);
-  vec4 skin = texture2D(uGrain, p * 0.9);
+  vec2 along = dFdx(p) * 0.9, away = dFdy(p) * 0.9;
+  vec4 skin = clot > 0.0 ? textureGrad(uGrain, p * 0.9, along, away) : vec4(0.5);
   slope += clot * (skin.gb - 0.5) * 0.35;
   vec3 up = normalize(vec3(-slope.x, 1.0, -slope.y));
   vec3 look = normalize(vAt - cameraPosition);
@@ -209,22 +225,25 @@ void main() {
   vec3 baked = unpack(texture2D(uLight, vMap + slope * 0.004).rgb);
   vec3 lit = WINDOW * baked.r * 5.0 + vec3(0.03, 0.006, 0.006);
   vec3 glint = vec3(0.0);
+  float ridge = 1.2 * smoothstep(0.02, 0.4, length(slope));
+  float gloss = mix(420.0, 60.0, clot);
+  float shade = 1.0;
   for (int i = 0; i < ${MOST_FLAMES}; i++) {
     vec3 to = uFlames[i].xyz - vAt;
     float d2 = dot(to, to);
     vec3 l = to / sqrt(d2);
     float power = uFlames[i].w / (0.25 + d2);
-    float through = max(dot(up, l), 0.0) * 0.6 + pow(max(dot(l, look), 0.0), 3.0) * 1.2 * smoothstep(0.02, 0.4, length(slope));
+    float through = max(dot(up, l), 0.0) * 0.6 + pow(max(dot(l, look), 0.0), 3.0) * ridge;
     lit += vec3(1.0, 0.62, 0.36) * through * power;
     vec3 h = normalize(l - look);
-    glint += vec3(1.0, 0.55, 0.28) * pow(max(dot(up, h), 0.0), mix(420.0, 60.0, clot)) * power * mix(3.0, 0.5, clot);
+    glint += vec3(1.0, 0.55, 0.28) * pow(max(dot(up, h), 0.0), gloss) * power;
+    // each dish shades the blood it sits in.
+    shade *= mix(0.12, 1.0, smoothstep(0.13, 0.27, length(to.xz)));
   }
   vec3 deep = mix(vec3(0.085, 0.0012, 0.003), vec3(0.62, 0.012, 0.02), clamp(length(slope) * 1.4, 0.0, 1.0) * mix(1.0, 0.3, smoothstep(0.03, 0.12, here.a)));
   deep = mix(deep, vec3(0.15, 0.002, 0.004) * (0.5 + 1.0 * skin.r), clot * 0.85) + vec3(0.05, 0.0005, 0.001) * edge;
-  vec3 c = deep * lit + mirror * shine * mix(vec3(1.0, 0.8, 0.78), vec3(0.7, 0.3, 0.3), clot) + glint * shine * 3.0;
-  // each dish shades the blood it sits in.
-  for (int i = 0; i < ${MOST_FLAMES}; i++) c *= mix(0.12, 1.0, smoothstep(0.13, 0.27, distance(uFlames[i].xz, vAt.xz)));
-  c = through(c, far);
+  vec3 c = deep * lit + mirror * shine * mix(vec3(1.0, 0.8, 0.78), vec3(0.7, 0.3, 0.3), clot) + glint * mix(3.0, 0.5, clot) * shine * 3.0;
+  c = through(c * shade, far);
   if (!(c.r < 60.0)) c = vec3(0.0);
   gl_FragColor = vec4(c, 1.0);
 }`;
@@ -292,6 +311,7 @@ void main() {
 const FINISH = `
 uniform sampler2D uScene;
 uniform sampler2D uGlow;
+uniform sampler2D uSoft;
 uniform vec2 uSize;
 uniform float uTime;
 uniform float uCalm;
@@ -300,7 +320,7 @@ float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32)
 void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec3 c = texture2D(uScene, uv).rgb;
-  vec3 glow = smoothly(uGlow, uv, 1.0).rgb * 0.3 + smoothly(uGlow, uv, 2.0).rgb * 0.3 + smoothly(uGlow, uv, 3.0).rgb * 0.25 + smoothly(uGlow, uv, 4.0).rgb * 0.2 + smoothly(uGlow, uv, 5.0).rgb * 0.15;
+  vec3 glow = smoothly(uGlow, uv, 1.0).rgb * 0.3 + texture2D(uSoft, uv).rgb;
   c = mix(c, glow, 0.13) * 1.2;
   vec2 v = uv - 0.5;
   c *= 1.0 - dot(v, v) * 1.3;
@@ -310,6 +330,16 @@ void main() {
   c = pow(max(c, 0.0), vec3(1.0 / 2.2));
   c += (hash(gl_FragCoord.xy + fract(uTime) * 61.0 * (1.0 - uCalm)) - 0.5) * 0.02;
   gl_FragColor = vec4(c, 1.0);
+}`;
+
+/** The softer layers of the glow, added up at the size of the sharpest one they hold. */
+const SOFTEN = `
+uniform sampler2D uGlow;
+uniform vec2 uSize;
+${SMOOTH}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uSize;
+  gl_FragColor = vec4(smoothly(uGlow, uv, 2.0).rgb * 0.3 + smoothly(uGlow, uv, 3.0).rgb * 0.25 + smoothly(uGlow, uv, 4.0).rgb * 0.2 + smoothly(uGlow, uv, 5.0).rgb * 0.15, 1.0);
 }`;
 
 const COPY = `
@@ -407,16 +437,18 @@ void main() {
   // the vault is lost in the dark.
   c *= mix(1.0, 0.35, smoothstep(2.6, 6.2, vAt.y));
 
-  vec3 look = normalize(vAt - cameraPosition);
-  vec3 up = normalize(vFacing + (fine.gbg - 0.5) * 0.35);
-  if (dot(up, look) > 0.0) up = -up;
-  float shine = 0.04 + 0.96 * pow(1.0 - clamp(dot(up, -look), 0.0, 1.0), 5.0);
-  for (int i = 0; i < ${MOST_FLAMES}; i++) {
-    vec3 to = uFlames[i].xyz - vAt;
-    float d2 = dot(to, to);
-    c += wet * FLAME * pow(max(dot(up, normalize(to / sqrt(d2) - look)), 0.0), 90.0) * uFlames[i].w / (0.2 + d2) * (0.35 + shine);
+  if (wet > 0.0) {
+    vec3 look = normalize(vAt - cameraPosition);
+    vec3 up = normalize(vFacing + (fine.gbg - 0.5) * 0.35);
+    if (dot(up, look) > 0.0) up = -up;
+    float shine = 0.04 + 0.96 * pow(1.0 - clamp(dot(up, -look), 0.0, 1.0), 5.0);
+    for (int i = 0; i < ${MOST_FLAMES}; i++) {
+      vec3 to = uFlames[i].xyz - vAt;
+      float d2 = dot(to, to);
+      c += wet * FLAME * pow(max(dot(up, normalize(to / sqrt(d2) - look)), 0.0), 90.0) * uFlames[i].w / (0.2 + d2) * (0.35 + shine);
+    }
+    c += wet * shine * WINDOW * 0.12;
   }
-  c += wet * shine * WINDOW * 0.12;
   gl_FragColor = vec4(through(c, distance(vAt, cameraPosition)), 1.0);
 }`;
 
@@ -511,14 +543,71 @@ function dishShape(radius: number): BufferGeometry {
   return new LatheGeometry(profile.map(([x = 0, y = 0]) => new Vector2(x * radius, y)), 40);
 }
 
+/** The surface of the pool, in rows that look about as tall as each other from where the camera stands. */
+function poolShape(): BufferGeometry {
+  const shape = new PlaneGeometry(POOL.width, POOL.near - WALL_Z, ACROSS, ROWS).rotateX(-Math.PI / 2);
+  const at = shape.getAttribute("position");
+  const uv = shape.getAttribute("uv");
+  const middle = (POOL.near + WALL_Z) / 2;
+  const closest = EYE.z - NEAREST;
+  const furthest = EYE.z - WALL_Z;
+  for (let n = 0; n < at.count; n++) {
+    const row = Math.floor(n / (ACROSS + 1));
+    // the last row reaches back under the camera.
+    const z = row === ROWS ? POOL.near : EYE.z - 1 / (1 / furthest + (row / (ROWS - 1)) * (1 / closest - 1 / furthest));
+    at.setZ(n, z - middle);
+    uv.setY(n, (POOL.near - z) / (POOL.near - WALL_Z));
+  }
+  return shape;
+}
+
+/** Puts the nearest stone first, so what it hides is never shaded. Neighbouring triangles stay together. */
+function nearestFirst(shape: BufferGeometry): void {
+  const index = shape.getIndex();
+  if (!index) return;
+  const at = shape.getAttribute("position");
+  const corners = index.array;
+  const runs: { from: number; far: number }[] = [];
+  for (let from = 0; from < corners.length; from += RUN) {
+    const to = Math.min(from + RUN, corners.length);
+    let far = 0;
+    for (let n = from; n < to; n++) {
+      const corner = corners[n] ?? 0;
+      far += Math.hypot(at.getX(corner) - EYE.x, at.getY(corner) - EYE.y, at.getZ(corner) - EYE.z);
+    }
+    runs.push({ from, far: far / (to - from) });
+  }
+  runs.sort((a, b) => a.far - b.far);
+  const sorted = new Uint32Array(corners.length);
+  let next = 0;
+  for (const { from } of runs) {
+    const run = corners.slice(from, from + RUN);
+    sorted.set(run, next);
+    next += run.length;
+  }
+  shape.setIndex(new BufferAttribute(sorted, 1));
+}
+
 type Flame = { place: Vector3; power: number; seed: number };
 type Splat = { x: number; y: number; size: number; strength: number };
 type Falling = { x: number; z: number; age: number };
 type Leak = { spot: Vector3 | undefined; wait: number; every: number; left: number };
 
-/** Fills `canvas` with the crypt and lets drops fall where they stay clear of `clear`. */
+/**
+ * Fills `canvas` with the crypt and lets drops fall where they stay clear of `clear`. Fails if the browser would have
+ * to draw it without a graphics card, which takes over a second a frame.
+ */
 export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promise<void> {
-  const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+  const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance", failIfMajorPerformanceCaveat: true });
+  // some browsers ignore that last setting, but the ones that draw on the processor say so in their name.
+  const gl = renderer.getContext();
+  const naming = gl.getExtension("WEBGL_debug_renderer_info");
+  const drawnBy = String(gl.getParameter(naming ? naming.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  if (SOFTWARE.test(drawnBy)) {
+    renderer.dispose();
+    renderer.forceContextLoss();
+    throw new Error(`The crypt needs a graphics card, and this browser draws with ${drawnBy}.`);
+  }
   renderer.toneMapping = NoToneMapping;
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const shared = { uTime: { value: 0 }, uCalm: { value: 0 }, uFlicker: { value: 1 } };
@@ -538,8 +627,10 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
     fragmentShader: STONE,
     side: DoubleSide,
   });
+  nearestFirst(room.stonework);
   const stonework = new Mesh(room.stonework, stone);
   stonework.frustumCulled = false;
+  stonework.renderOrder = -1;
   scene.add(stonework);
   const glass = new ShaderMaterial({
     vertexShader: "varying vec2 vAt; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vAt = vec2(w.x + w.z + 12.92, w.y); gl_Position = projectionMatrix * viewMatrix * w; }",
@@ -650,7 +741,9 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
   const picture = target(2, 2, { depthBuffer: true, samples: 4 });
   const glow = target(2, 2, mips);
   const copy = pass(COPY, { uScene: { value: picture.texture }, uSize: { value: new Vector2() } });
-  const finish = pass(FINISH, { uScene: { value: picture.texture }, uGlow: { value: glow.texture }, uSize: { value: new Vector2() }, uTime: shared.uTime, uCalm: shared.uCalm });
+  const soft = target(2, 2);
+  const soften = pass(SOFTEN, { uGlow: { value: glow.texture }, uSize: { value: new Vector2() } });
+  const finish = pass(FINISH, { uScene: { value: picture.texture }, uGlow: { value: glow.texture }, uSoft: { value: soft.texture }, uSize: { value: new Vector2() }, uTime: shared.uTime, uCalm: shared.uCalm });
   const blood = new ShaderMaterial({
     uniforms: {
       ...shared,
@@ -668,9 +761,11 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
     vertexShader: BLOOD_VERTEX,
     fragmentShader: BLOOD_FRAGMENT,
   });
-  const pool = new Mesh(new PlaneGeometry(POOL.width, POOL.near - WALL_Z, 400, 500).rotateX(-Math.PI / 2), blood);
+  const pool = new Mesh(poolShape(), blood);
   pool.position.set(0, 0, (POOL.near + WALL_Z) / 2);
   pool.frustumCulled = false;
+  // it costs the most to shade, so anything in front of it goes first.
+  pool.renderOrder = 1;
   scene.add(pool);
   // drops on their way down, and the splashes they leave.
   // round below, drawn out to a thin tail above.
@@ -695,6 +790,7 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
   let before = 0;
   let time = 0;
   let owed = 0;
+  let struggled = 0;
 
   const ray = new Raycaster();
   const ground = new Plane(new Vector3(0, 1, 0), 0);
@@ -792,6 +888,7 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
 
   const upsideDown = new PerspectiveCamera();
   const look = new Vector3();
+  const horizon = new Vector3();
   const shine = blood.uniforms;
   const resize = () => {
     const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(MOST_PIXELS / Math.max(innerWidth * innerHeight, 1)));
@@ -802,6 +899,8 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
     picture.setSize(width, height);
     mirror.setSize(width >> 1, height >> 1);
     glow.setSize(width >> 1, height >> 1);
+    soft.setSize(Math.max(1, width >> 2), Math.max(1, height >> 2));
+    soften.uniforms.uSize?.value.set(soft.width, soft.height);
     finish.uniforms.uSize?.value.set(width, height);
     copy.uniforms.uSize?.value.set(width >> 1, height >> 1);
     camera.aspect = width / height;
@@ -810,6 +909,13 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
   };
 
   const draw = (now: number) => {
+    // a gap can also mean the tab was hidden, so no single one is enough to stop.
+    const gap = before === 0 ? 0 : now - before;
+    struggled = gap > STRUGGLING ? struggled + Math.min(gap, PATIENCE / 3) : struggled / 2;
+    if (struggled >= PATIENCE) {
+      renderer.setAnimationLoop(null);
+      return;
+    }
     const seconds = Math.min((now - before) / 1000, LONGEST_FRAME);
     before = now;
     time += seconds;
@@ -820,7 +926,7 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
 
     drift.lerp(pointer, 1 - Math.exp(-seconds * 1.6));
     const sway = 1 - calm;
-    camera.position.set((drift.x * 0.22 + Math.sin(time * 0.17) * 0.07) * sway, 1.62 + (Math.sin(time * 0.23) * 0.025 - drift.y * 0.08) * sway, 5.3);
+    camera.position.set((drift.x * 0.22 + Math.sin(time * 0.17) * 0.07) * sway, EYE.y + (Math.sin(time * 0.23) * 0.025 - drift.y * 0.08) * sway, EYE.z);
     look.set(drift.x * 0.1 * sway, 1.28, -4);
     camera.lookAt(look);
     camera.updateMatrixWorld();
@@ -849,12 +955,16 @@ export async function fillPool(canvas: HTMLCanvasElement, clear: Element): Promi
     upsideDown.lookAt(look.x, -look.y, look.z);
     upsideDown.updateMatrixWorld();
     shine.uMirrored?.value.multiplyMatrices(upsideDown.projectionMatrix, upsideDown.matrixWorldInverse);
+    horizon.set(upsideDown.position.x, upsideDown.position.y, -1e5).project(upsideDown);
+    mirror.scissorTest = true;
+    mirror.scissor.set(0, 0, mirror.width, Math.ceil(mirror.height * Math.min(1, horizon.y * 0.5 + 0.5 + SPARE)));
     renderer.setRenderTarget(mirror);
     renderer.render(scene, upsideDown);
     pool.visible = true;
     renderer.setRenderTarget(picture);
     renderer.render(scene, camera);
     copy.run(glow);
+    soften.run(soft);
     finish.run(null);
     canvas.hidden = false;
   };

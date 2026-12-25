@@ -23,7 +23,7 @@ blood test
 
 To try the page, serve `build/web` with any static file server.
 
-The page sits in a gothic crypt flooded with blood, which drips from the vault while quiet music plays. The music starts on the first click or key press, and a button in the corner stops it. [`web/crypt.ts`](web/crypt.ts) draws the crypt with [three.js](https://threejs.org), and browsers that can't run it get a dark red background instead. Scrolling down explains how the engine works.
+The page sits in a gothic crypt flooded with blood, which drips from the vault while quiet music plays. The music starts on the first click or key press, and a button in the corner stops it. [`web/crypt.ts`](web/crypt.ts) draws the crypt with [three.js](https://threejs.org), and browsers without a graphics card to draw it get a dark red background instead. If the card can't keep up, the crypt becomes a still picture. Scrolling down explains how the engine works.
 
 | Platform | Sound | Status |
 |---|---|---|
