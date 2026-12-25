@@ -1,0 +1,40 @@
+namespace curdle.cli
+
+/// What a WAV header says when the length isn't known, which players take to mean "until the end".
+priv const UNKNOWN: u32 = 0xffffffff
+priv const HEADER_BYTES: u32 = 44
+
+/// The start of a mono 16-bit WAV file holding `samples` samples.
+pub fn wav_header(rate: u32, samples: Option<u64>) -> std.bytes.Bytes {
+    let size = match samples {
+        .Some(n) => std.num.min(n * 2, (UNKNOWN - HEADER_BYTES).to_u64()).to_u32()
+        .None => UNKNOWN - HEADER_BYTES
+    }
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES.to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(size + HEADER_BYTES - 8)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(rate)
+    out.push_u32_le(rate * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(size)
+    out
+}
+
+pub fn push_samples(mut out: std.bytes.Bytes, samples: [i16]) {
+    out.reserve(samples.len() * 2)
+    // four at a time, since each push checks for room.
+    let at: u64 = 0
+    while at + 4 <= samples.len() {
+        let four: u64 = 0
+        for k in 0..4u64 { four |= samples[at + k].to_u16().to_u64() << (16 * k) }
+        out.push_u64_le(four)
+        at += 4
+    }
+    for x in samples[at..] { out.push_u16_le(x.to_u16()) }
+}

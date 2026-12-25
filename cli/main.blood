@@ -1,0 +1,118 @@
+namespace curdle.cli
+
+priv const RATE: u32 = 22050
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix } {
+    // calling into a library loaded at run time is only allowed inside `std.Unsafe`.
+    provide { std.Unsafe } {
+        provide { curdle.player.AlsaSys, curdle.player.QueueSys } { speak() }
+    }
+}
+
+priv fn speak() -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, curdle.player.AlsaSys, curdle.player.QueueSys
+} {
+    try {
+        let o = parse(std.os.args())?
+        if o.help {
+            std.sys.Stdio.write_out(USAGE)?
+        } else if o.list {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(list())?
+        } else {
+            run(o)?
+        }
+        0
+    } catch {
+        Misused { why } => complain(why, 2)
+        curdle.player.NoSound { why } => complain(why, 1)
+        std.sys.IoError { kind, path } => complain("can't use $path: $kind", 1)
+    }
+}
+
+priv fn complain(why: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("curdle: $why")
+    code
+}
+
+/// Every voice, laid out the way `say -v ?` does.
+priv fn list() -> str {
+    let out = ""
+    for v in curdle.VOICES {
+        let name = v.name.clone()
+        while name.len() < 20 { name.push(" ") }
+        out.push("$name${v.accent.locale()}    # Hello! My name is ${v.name}.\n")
+    }
+    out
+}
+
+priv fn run(o: Options) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, curdle.player.AlsaSys, curdle.player.QueueSys
+} fails { Misused, std.sys.IoError, curdle.player.NoSound } {
+    let .Some(voice) = curdle.voice_named(o.voice) else {
+        fail Misused { why: "there's no voice called ${o.voice}. List them with: curdle -v '?'" }
+    }
+    let text = read_text(o)?
+    let speech = curdle.Speech.new(text, voice, o.rate)
+    if o.output.len() > 0 { save(mut speech, o.output)? } else { play(mut speech)? }
+}
+
+priv fn read_text(o: Options) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    if o.input.len() > 0 && o.input != "-" {
+        std.sys.Fs.read_into(o.input, mut text)?
+    } else if o.words.len() > 0 && o.input.len() == 0 {
+        text.push_str(std.text.join(o.words, " "))
+    } else {
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+    }
+    text
+}
+
+priv fn play(mut speech: curdle.Speech) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Unix, curdle.player.AlsaSys, curdle.player.QueueSys
+} fails { curdle.player.NoSound } {
+    let samples: Vec<i16> = []
+    if !speech.next(mut samples) { return }
+    let player = curdle.player.open(RATE)?
+    loop {
+        player = (move player).play(samples)?
+        samples.clear()
+        if !speech.next(mut samples) { break }
+    }
+    (move player).finish()?
+}
+
+priv fn save(mut speech: curdle.Speech, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    let result = try write_wav(mut speech, file)
+    std.sys.Fs.close_quiet(move file)
+    // a pipe can't go back to the start, so its header keeps the placeholder length.
+    if result? is .Some(count) && std.sys.Fs.stat(path)?.kind is .File {
+        let start = std.sys.Fs.open(path, .WriteOnly)?
+        let patched = try std.sys.Fs.write_all(start, wav_header(RATE, .Some(count)))
+        std.sys.Fs.close_quiet(move start)
+        patched?
+    }
+}
+
+/// Writes a whole WAV file. Returns how many samples it holds if that wasn't known in time for the header.
+priv fn write_wav(mut speech: curdle.Speech, file: std.os.Fd) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let samples: Vec<i16> = []
+    let more = speech.next(mut samples)
+    // most messages fit in memory, where their length is known before anything is written.
+    while more && samples.len() < 64 * RATE.to_u64() { more = speech.next(mut samples) }
+    let whole = !more
+    std.sys.Fs.write_all(file, wav_header(RATE, if whole { .Some(samples.len()) } else { .None }))?
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    loop {
+        out.clear()
+        push_samples(mut out, samples)
+        std.sys.Fs.write_all(file, out)?
+        count += samples.len()
+        if !more { break }
+        samples.clear()
+        more = speech.next(mut samples)
+    }
+    if whole { .None } else { .Some(count) }
+}

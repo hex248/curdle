@@ -1,0 +1,88 @@
+namespace curdle.cli
+
+pub const USAGE: str = """
+    usage: curdle [-v voice] [-r rate] [-o out.wav] [-f file | message]
+
+    Speaks a message, a file, or whatever is piped in.
+
+      -v, --voice NAME         the voice to use, or ? to list them all
+      -r, --rate WORDS         how fast to speak, in words a minute
+      -o, --output-file PATH   save a WAV file instead of playing the sound
+      -f, --input-file PATH    read this file, or - for piped text
+      -h, --help               show this
+
+    """
+
+/// What the command line asked for.
+pub struct Options {
+    voice: str = "Arthur"
+    list: bool = false
+    help: bool = false
+    /// Words a minute.
+    rate: f32 = 175.0
+    output: str = ""
+    input: str = ""
+    words: Vec<str> = []
+}
+
+/// A command line that doesn't make sense, and why.
+pub struct Misused { why: str }
+
+/// An option's name, and its value if that's attached: `--rate=200` and `-r200` both work.
+priv fn split(arg: str) -> (str, Option<str>) {
+    if !arg.starts_with("--") {
+        if arg.len() == 2 { return (arg.clone(), .None) }
+        return (arg[..2].clone(), .Some(arg[2..].clone()))
+    }
+    let equals = arg.find("=") ?? arg.len()
+    if equals == arg.len() { return (arg.clone(), .None) }
+    (arg[..equals].clone(), .Some(arg[equals + 1..].clone()))
+}
+
+/// Reads the arguments the way `say` does.
+pub fn parse(args: Vec<str>) -> Options fails { Misused } {
+    let o = Options {}
+    let at: u64 = 0
+    while at < args.len() {
+        let arg = args[at].clone()
+        at += 1
+        if arg == "--" {
+            for rest in args.view_of()[at..] { o.words.push(rest.clone()) }
+            break
+        }
+        // once the message starts, a dash is part of it.
+        if arg.len() < 2 || !arg.starts_with("-") {
+            o.words.push(arg)
+            for rest in args.view_of()[at..] { o.words.push(rest.clone()) }
+            break
+        }
+        if arg == "-h" || arg == "--help" {
+            o.help = true
+            continue
+        }
+        let (name, value) = split(arg)
+        let known = name == "-v" || name == "--voice" || name == "-r" || name == "--rate" || name == "-o" || name == "--output-file" || name == "-f" || name == "--input-file"
+        if !known { fail Misused { why: "there's no option $name" } }
+        if value is .None {
+            if at >= args.len() { fail Misused { why: "$name needs a value" } }
+            value = .Some(args[at].clone())
+            at += 1
+        }
+        let given = value ?? ""
+        if name == "-v" || name == "--voice" {
+            o.list = given == "?"
+            o.voice = given
+        } else if name == "-r" || name == "--rate" {
+            o.rate = (std.num.parse_f64(given) ?? 0.0).to_f32()
+            if !(o.rate >= 1.0) { fail Misused { why: "the rate should be a number of words a minute, not $given" } }
+        } else if name == "-o" || name == "--output-file" {
+            for other in [".aiff", ".aif", ".aifc", ".m4a", ".caf"] {
+                if given.ends_with(other) { fail Misused { why: "only WAV files can be saved, so end $given with .wav" } }
+            }
+            o.output = given
+        } else {
+            o.input = given
+        }
+    }
+    o
+}

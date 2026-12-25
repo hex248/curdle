@@ -1,0 +1,47 @@
+namespace curdle.cli
+
+priv fn why(args: Vec<str>) -> str {
+    match try parse(args) {
+        .Ok(_) => ""
+        .Err(e) => e.why.clone()
+    }
+}
+
+test "options come before the message, in any of the usual forms" {
+    let o = parse(["-v", "Vlad", "-r200", "--output-file=a.wav", "good", "evening"])?
+    assert o.voice == "Vlad"
+    assert o.rate == 200.0
+    assert o.output == "a.wav"
+    assert o.words == ["good", "evening"]
+}
+
+test "a dash inside the message is part of it" {
+    assert parse(["minus", "-v", "5"])?.words == ["minus", "-v", "5"]
+    assert parse(["--", "-v"])?.words == ["-v"]
+}
+
+test "a question mark lists voices" {
+    assert parse(["-v", "?"])?.list
+}
+
+test "mistakes say what's wrong" {
+    assert why(["-x"]) == "there's no option -x"
+    assert why(["-v"]) == "-v needs a value"
+    assert why(["-r", "fast"]).contains("not fast")
+    assert why(["-r", "nan"]).contains("not nan")
+    assert why(["-o", "a.aiff"]).contains("only WAV")
+}
+
+test "a WAV header gives the length of the sound" {
+    let h = wav_header(22050, .Some(100))
+    assert h.len() == 44
+    assert std.bytes.load_u32_le(h, 4) == 236
+    assert std.bytes.load_u32_le(h, 40) == 200
+}
+
+test "samples are written low byte first" {
+    let out = std.bytes.Bytes.new()
+    push_samples(mut out, [1, -1, 258, 0, -32768])
+    let want: [u8; 10] = b"\x01\x00\xff\xff\x02\x01\x00\x00\x00\x80"
+    assert out.view_of() == want
+}

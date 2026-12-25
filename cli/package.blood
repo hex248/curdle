@@ -1,0 +1,11 @@
+/// The `curdle` command.
+Package {
+    name: "curdle.cli"
+    entry: "curdle.cli.main"
+    caps: [.Fs, .Env, .Net, .Clock, .Stdio]
+    deps: [
+        Dep { name: "curdle", source: .Path { path: "../engine" } }
+        Dep { name: "curdle.player", source: .Path { path: "../player" }, caps: [.Fs, .Env, .Net, .Clock], allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["@indirect", "dlopen", "dlsym", "AudioQueue*", "usleep", "memcpy"] }
+}
