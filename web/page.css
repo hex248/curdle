@@ -30,6 +30,13 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
+  animation: light-candles 1.4s ease-out;
+}
+
+@keyframes light-candles {
+  from {
+    opacity: 0;
+  }
 }
 
 main {
@@ -180,6 +187,22 @@ button:disabled {
   cursor: default;
 }
 
+#music {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  background: transparent;
+  color: var(--ash);
+  font-size: 1.1rem;
+}
+
+#music:hover:enabled {
+  background: transparent;
+  color: var(--bone);
+}
+
 #status {
   min-height: 1.4em;
   margin: 1rem 0 0;
@@ -191,7 +214,18 @@ button:disabled {
   outline-offset: 4px;
 }
 
+/* leaves room for the music button above the title. */
+@media (max-width: 48rem) {
+  main {
+    padding-top: 4.5rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  #pool {
+    animation: none;
+  }
+
   button {
     transition: none;
   }

@@ -23,7 +23,7 @@ blood test
 
 To try the page, serve `build/web` with any static file server.
 
-The page floats on a pool of blood that ripples and clots as a voice speaks. It's drawn in plain WebGL 2 by [`web/pool.ts`](web/pool.ts), and browsers that can't run it get a dark red background instead.
+The page sits in a gothic crypt flooded with blood, which drips from the vault while quiet music plays. The music starts on the first click or key press, and a button in the corner stops it. [`web/crypt.ts`](web/crypt.ts) draws the crypt with [three.js](https://threejs.org), and browsers that can't run it get a dark red background instead.
 
 | Platform | Sound | Status |
 |---|---|---|
@@ -72,6 +72,24 @@ blood build curdle.lexicon.main -o build/lexicon
 build/lexicon cmudict.dict engine/lexicon_data.blood
 ```
 
+## Rebuilding the crypt
+
+Everything in [`web/model`](web/model) is already built, so you only need this to change it. The stone is modelled in code, and Blender works out how the windows and candles light it, through Baku's `ba` command.
+
+```sh
+mkdir -p build/crypt && cp web/model/bake.js build/crypt/
+bun web/model/crypt.js build/crypt                      # models the stone
+cp build/crypt/crypt.bin web/model/
+(cd build/crypt && ba script bake.js --root "$PWD" --timeout_ms 3000000 --params '{"size":4096,"samples":400}')
+bun web/model/pack.js build/crypt 4096 build/crypt/light.ppm build/crypt/light-small.ppm
+for name in light light-small; do
+  magick build/crypt/$name.ppm build/crypt/$name.png
+  avifenc -y 444 -q 55 -s 6 --cicp 1/13/0 build/crypt/$name.png web/model/$name.avif
+done
+```
+
+The music's score is [`web/model/music.blood.txt`](web/model/music.blood.txt), which explains how to render it.
+
 ## Credits
 
-Pronunciations come from the CMU Pronouncing Dictionary, under the licence in [`LICENSE-CMUDICT`](LICENSE-CMUDICT). The sound targets and timing rules started from Dennis Klatt's published work. The page is set in [Cormorant](https://github.com/CatharsisFonts/Cormorant), under the licence in [`web/fonts/LICENSE-CORMORANT`](web/fonts/LICENSE-CORMORANT).
+Pronunciations come from the CMU Pronouncing Dictionary, under the licence in [`LICENSE-CMUDICT`](LICENSE-CMUDICT). The sound targets and timing rules started from Dennis Klatt's published work. The page is set in [Cormorant](https://github.com/CatharsisFonts/Cormorant), under the licence in [`web/fonts/LICENSE-CORMORANT`](web/fonts/LICENSE-CORMORANT). The music was composed with [earworm](https://github.com/hex248/earworm), and played by [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE), which is CC0.

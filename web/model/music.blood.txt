@@ -1,0 +1,179 @@
+// the score of music.m4a, for earworm (https://github.com/hex248/earworm). it ends in .txt so curdle does not compile it.
+// to change it, save it as pieces/curdle/main.blood in earworm, with a package.blood copied from another piece, and run
+// "earworm render curdle". add a second of the loop to each end of out/curdle.wav, then encode it.
+
+/// The crypt under curdle's page: a faint, rumbling lament for a drowned orchestra. 24 bars of 4/4 in D minor.
+///
+///  1-8   DEPTHS  a pedal D under everything, then the cellos, low and alone
+///  9-16  WAKING  horns take the tune from far off while the harmony climbs
+/// 17-20  RISING  the whole orchestra and choir, once
+/// 21-24  EMPTY   an oboe, and a dominant that falls back into bar 1
+namespace curdle
+
+priv const TIME: earworm.Time = earworm.Time { bpm: 58.0, bars: 24 }
+
+priv const WAKING: u64 = 9
+priv const RISING: u64 = 17
+priv const EMPTY: u64 = 21
+priv const END: u64 = 25
+
+/// The bass refuses to leave D for eight bars, however the chords above it pull.
+priv const HARMONY: str = """
+    Dm | Dm | Eb/D | Dm | Gm/D | Dm | C#dim7/D | Dm |
+    Bb | F/A | Gm | Dm/A | Eb | Bb/D | C#dim7 | A7sus4 A7 |
+    Dm | Bb/D | Gm | Eb |
+    Dm/A | Em7b5 | C#dim7 | A7sus4 A7
+    """
+
+/// The motif is a sigh: up a semitone, back, and down. Its rhythm, 1.5 .5 1 1, runs through the whole tune.
+priv const MELODY: str = """
+    -:4 | -:4 | G3:2 Bb3:2 | A3:3 -:1 |
+    D4:1.5 Eb4:.5 D4:1 Bb3:1 | A3:3 -:1 | E4:1.5 F4:.5 E4:1 C#4:1 | D4:3 -:1 |
+    F4:1.5 G4:.5 F4:1 D4:1 | C4:3 -:1 | D4:1.5 Eb4:.5 D4:1 G4:1 | F4:3 -:1 |
+    G4:1.5 Ab4:.5 G4:1 Eb4:1 | F4:3 -:1 | E4:1.5 F4:.5 G4:1 Bb4:1 | A4:2 G4:1 E4:1 |
+    A4:1.5 Bb4:.5 A4:1 F4:1 | D5:3 -:1 | Bb4:1.5 C5:.5 Bb4:1 G4:1 | Bb4:1 G4:1 Eb4:2 |
+    D4:1.5 Eb4:.5 D4:1 A3:1 | Bb3:3 -:1 | E4:1.5 F4:.5 E4:1 C#4:1 | D4:2 C#4:1 -:1
+    """
+
+/// Violins, answering where the tune holds.
+priv const ANSWER: str = """
+    -:4 | -:4 | -:4 | -:4 | -:4 | -:4 | -:4 | -:4 |
+    -:4 | -:1 A4:1 C5:2 | -:4 | -:1 A4:1 D5:2 | -:4 | -:1 D5:1 Bb4:2 | -:4 | -:2 E5:2 |
+    F5:4 | -:1 F5:1 G5:1 F5:1 | D5:4 | G5:2 Eb5:2 |
+    D5:3 -:1 | -:4 | -:4 | -:4
+    """
+
+pub fn piece() -> earworm.Piece fails { earworm.BadScore } {
+    let chords = earworm.harmony(HARMONY, TIME)?
+    let melody = earworm.melody(MELODY, TIME)?
+    let answer = earworm.melody(ANSWER, TIME)?
+
+    let piece = earworm.Piece.new("curdle", TIME, lufs: -20.0)
+    piece.in_key(earworm.key("D harmonic minor")?)
+    piece.over(chords)
+    piece.tune("melody", melody)
+    piece.tune("answer", answer)
+    piece.add(rumble(chords))
+    piece.add(low(chords))
+    piece.add(strings(chords, answer))
+    piece.add(choir(chords))
+    piece.add(lead(melody))
+    piece.add(tolls())
+    piece.add(drips())
+    piece
+}
+
+/// How far each section leans in.
+priv fn level(beat: f64) -> f64 {
+    if beat < TIME.bar(WAKING) { 0.55 }
+    else if beat < TIME.bar(WAKING + 4) { 0.65 }
+    else if beat < TIME.bar(RISING) { 0.8 }
+    else if beat < TIME.bar(EMPTY) { 1.0 }
+    else { 0.5 }
+}
+
+/// Skins rolled so softly they're felt more than heard, swelling and sinking every two bars.
+priv fn rumble(chords: Vec<earworm.Chord>) -> earworm.Part {
+    let part = earworm.Part.new("rumble", TIME, reverb: 0.45, lufs: -23.5, seed: 31)
+    for i in 0..12u64 {
+        let beat = TIME.bar(1 + i * 2)
+        let root = earworm.chord_at(chords, beat).bass
+        // timpani only reach down to 36
+        let midi = if root > 45 { root - 12 } else { root }
+        let note = earworm.Note { beat, beats: 7.4, midi: if midi < 36 { midi + 12 } else { midi } }
+        part.play(.TimpaniRoll, note, level(beat), attack: 3.2, release: 3.0)
+    }
+    for (bar, force) in thuds() {
+        part.play(.GiantDrum, earworm.Note { beat: TIME.bar(bar), beats: 6.0, midi: 60 }, force, gain: 0.8, release: 2.0)
+    }
+    part
+}
+
+priv fn thuds() -> [(u64, f64); 5] {
+    [(1, 0.5), (9, 0.55), (13, 0.6), (17, 0.9), (21, 0.4)]
+}
+
+/// The floor: basses and organ pedal, with cellos trembling an octave above.
+priv fn low(chords: Vec<earworm.Chord>) -> earworm.Part {
+    let part = earworm.Part.new("low", TIME, reverb: 0.4, lufs: -23.0, seed: 32)
+    for c in chords {
+        let force = level(c.beat)
+        part.play(.DoubleBass, c.note(c.bass - 12), force, attack: 0.7, release: 1.2)
+        part.play(.Organ, c.note(c.bass - 12), force, gain: 0.45, attack: 1.2, release: 1.6)
+        part.play(.CellosTremolo, c.note(c.bass), force, gain: 0.6, pan: 0.2, attack: 1.0, release: 1.2, early: 0.08)
+    }
+    part
+}
+
+/// Held chords, dark at first. The violins only arrive once the tune wakes.
+priv fn strings(chords: Vec<earworm.Chord>, answer: Vec<earworm.Note>) -> earworm.Part {
+    let part = earworm.Part.new("strings", TIME, reverb: 0.55, lufs: -24.0, seed: 33)
+    for c in chords {
+        let force = level(c.beat)
+        part.play(.Cellos, c.note(c.voices[0]), force, gain: 0.8, pan: 0.3, attack: 0.9, release: 1.4, early: 0.2)
+        part.play(.Violas, c.note(c.voices[1]), force, gain: 0.7, pan: 0.1, attack: 0.9, release: 1.4, early: 0.25)
+        part.play(.Violas, c.note(c.voices[2]), force, gain: 0.7, pan: -0.15, attack: 0.9, release: 1.4, early: 0.25)
+        if c.beat >= TIME.bar(WAKING + 4) && c.beat < TIME.bar(EMPTY) {
+            part.play(.ViolinsTremolo, c.note(c.voices[3] + 12), force, gain: 0.3, pan: -0.4, attack: 1.2, release: 1.4, early: 0.1)
+        }
+    }
+    part.sing(.Violins, answer, gain: 0.9, pan: -0.35, attack: 0.5, release: 1.0, early: 0.15)
+    part
+}
+
+/// Far off and wordless, opening its mouth only for the climax.
+priv fn choir(chords: Vec<earworm.Chord>) -> earworm.Part {
+    let part = earworm.Part.new("choir", TIME, reverb: 0.75, lufs: -25.5, seed: 34)
+    for c in chords {
+        let rising = c.beat >= TIME.bar(RISING) && c.beat < TIME.bar(EMPTY)
+        for i in 1..4u64 {
+            let pan = i.to_f64() * 0.4 - 0.8
+            if rising { part.play(.Choir { vowel: .Ah }, c.note(c.voices[i]), 1.0, gain: 2.6, pan: pan, attack: 0.9, release: 1.6) }
+            else { part.play(.Choir { vowel: .Oo }, c.note(c.voices[i]), level(c.beat), pan: pan, attack: 1.4, release: 1.8) }
+        }
+    }
+    part
+}
+
+/// The tune passes from cellos to a distant horn, to everyone, to an oboe on its own.
+priv fn lead(melody: Vec<earworm.Note>) -> earworm.Part {
+    let part = earworm.Part.new("lead", TIME, reverb: 0.55, lufs: -22.0, seed: 35, loose: 0.02)
+    part.sing(.Cellos, earworm.between(melody, TIME, 1, WAKING), gain: 0.55, pan: 0.1, attack: 0.2, release: 1.0, early: 0.1)
+    part.sing(.Horn, earworm.between(melody, TIME, WAKING, RISING), gain: 1.0, pan: -0.2, attack: 0.12, release: 0.9, early: 0.06)
+    part.sing(.Cellos, earworm.between(melody, TIME, WAKING + 4, EMPTY), gain: 0.7, pan: 0.15, release: 0.9, early: 0.1)
+    part.sing(.Horn, earworm.between(melody, TIME, RISING, EMPTY), gain: 0.8, pan: -0.2, release: 0.9, early: 0.06)
+    part.sing(.Oboe, earworm.between(melody, TIME, EMPTY, END), gain: 0.5, pan: 0.1, attack: 0.1, release: 1.2)
+    part
+}
+
+/// A bell made of low piano octaves, and a gong under the climax.
+priv fn tolls() -> earworm.Part {
+    let part = earworm.Part.new("tolls", TIME, reverb: 0.7, lufs: -30.0, seed: 36)
+    let hits: [(u64, i32); 6] = [(1, 38), (5, 38), (9, 34), (13, 39), (17, 38), (21, 33)]
+    for (bar, midi) in hits {
+        for up in [-12i32, 0, 19] {
+            part.play(.Piano, earworm.Note { beat: TIME.bar(bar), beats: 7.0, midi: midi + up }, 0.8, release: 2.0)
+        }
+    }
+    part.play(.Gong, earworm.Note { beat: TIME.bar(RISING), beats: 12.0, midi: 60 }, 0.6, gain: 0.7, release: 3.0)
+    let rise = TIME.beats(3.6)
+    part.play(.CymbalSwell, earworm.Note { beat: TIME.bar(RISING) - rise, beats: rise, midi: 60 }, 0.5, gain: 0.35, release: 1.0)
+    part
+}
+
+/// Single high piano notes, off the beat, like water finding its way in.
+priv fn drips() -> earworm.Part {
+    let part = earworm.Part.new("drips", TIME, reverb: 0.8, lufs: -36.0, seed: 37, loose: 0.05)
+    let falls: [(u64, f64, i32); 9] = [
+        (2, 1.7, 81), (4, 3.3, 86), (6, 3.1, 77), (8, 3.4, 81), (10, 3.3, 84),
+        (12, 3.6, 86), (22, 1.4, 82), (22, 3.3, 79), (24, 3.4, 81)
+    ]
+    for (bar, late, midi) in falls {
+        part.play(.Piano, earworm.Note { beat: TIME.bar(bar) + late, beats: 2.0, midi }, 0.6, pan: 0.45, release: 2.0)
+    }
+    part
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { earworm.run(try piece()) }
+}

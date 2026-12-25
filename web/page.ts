@@ -1,5 +1,6 @@
 import { Engine, SAMPLE_RATE } from "./engine";
-import { fillPool } from "./pool";
+import { fillPool } from "./crypt";
+import { Music } from "./music";
 
 /** Seconds of sound to keep ready while playing. */
 const AHEAD = 3;
@@ -25,21 +26,22 @@ const voice = find<HTMLSelectElement>("voice");
 const rate = find<HTMLInputElement>("rate");
 const rateValue = find<HTMLOutputElement>("rate-value");
 const button = find<HTMLButtonElement>("speak");
+const musicButton = find<HTMLButtonElement>("music");
 const status = find<HTMLParagraphElement>("status");
 
 let context: AudioContext | undefined;
-let analyser: AnalyserNode | undefined;
 let stop: (() => void) | undefined;
 
-function play(engine: Engine): void {
+function speakers(): AudioContext {
   context ??= new AudioContext();
-  const audio = context;
-  if (!analyser) {
-    analyser = new AnalyserNode(audio, { fftSize: 1024 });
-    analyser.connect(audio.destination);
-  }
-  const output = analyser;
-  void audio.resume();
+  void context.resume();
+  return context;
+}
+const music = new Music(speakers);
+
+function play(engine: Engine): void {
+  const audio = speakers();
+  music.duck(true);
   const chunks = engine.speak(text.value, Number(voice.value), Number(rate.value));
   const playing = new Set<AudioBufferSourceNode>();
   let next = audio.currentTime + 0.03;
@@ -51,6 +53,7 @@ function play(engine: Engine): void {
     for (const node of playing) node.stop();
     playing.clear();
     stop = undefined;
+    music.duck(false);
     button.textContent = "Speak";
   };
 
@@ -64,7 +67,7 @@ function play(engine: Engine): void {
       const buffer = audio.createBuffer(1, chunk.value.length, SAMPLE_RATE);
       buffer.copyToChannel(chunk.value, 0);
       const node = new AudioBufferSourceNode(audio, { buffer });
-      node.connect(output);
+      node.connect(audio.destination);
       node.onended = () => {
         playing.delete(node);
         if (finished && playing.size === 0 && stop === end) end();
@@ -112,12 +115,29 @@ async function start(): Promise<void> {
   button.disabled = false;
 }
 
-try {
-  fillPool(find<HTMLCanvasElement>("pool"), form, () => analyser);
-} catch (error) {
-  // the pool is only decoration, so the page carries on without it.
-  console.error(error);
+function setMusic(on: boolean): void {
+  if (on) music.play();
+  else music.stop();
+  musicButton.textContent = on ? "Stop music" : "Play music";
 }
+musicButton.addEventListener("click", () => {
+  setMusic(!music.playing);
+  localStorage.setItem("music", music.playing ? "on" : "off");
+});
+// browsers keep pages silent until someone clicks or types, so the music starts then, unless it was turned off before.
+if (localStorage.getItem("music") !== "off") {
+  const begin = (event: Event) => {
+    if (event instanceof KeyboardEvent && ["Tab", "Escape", "Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    removeEventListener("pointerup", begin);
+    removeEventListener("keydown", begin);
+    if (event.target !== musicButton && !music.playing) setMusic(true);
+  };
+  addEventListener("pointerup", begin);
+  addEventListener("keydown", begin);
+}
+
+// the crypt is only decoration, so the page carries on without it.
+fillPool(find<HTMLCanvasElement>("pool"), form).catch((error: unknown) => console.error(error));
 
 start().catch((error: unknown) => {
   console.error(error);

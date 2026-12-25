@@ -1,0 +1,11 @@
+{
+  "name": "curdle-web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.188.0"
+  }
+}
