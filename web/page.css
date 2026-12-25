@@ -1,80 +1,178 @@
+@font-face {
+  font-family: Cormorant;
+  src: url("./fonts/cormorant.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  --back: #140a0c;
-  --field: #221215;
-  --line: #5b2a32;
-  --text: #f6e9ea;
-  --accent: #e5484d;
-  font: 1rem/1.5 system-ui, sans-serif;
+  --night: #0b0204;
+  --bone: #f3e4da;
+  --ash: #d9b9af;
+  --blood: #a30f1b;
+  --bright: #d8232f;
+  --line: rgb(243 228 218 / 0.34);
+  font: 600 1.25rem/1.4 Cormorant, "Iowan Old Style", Palatino, Georgia, serif;
 }
 
 body {
   margin: 0;
-  background: var(--back);
-  color: var(--text);
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at 50% 30%, #3a060c, var(--night) 75%) fixed;
+  color: var(--bone);
+}
+
+#pool {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
 main {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: clamp(1.5rem, 8vh, 6rem) 1.25rem;
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 44rem;
+  padding: 2rem 1.5rem;
+}
+
+/* keeps the words readable whatever the pool is doing behind them. */
+main::before {
+  content: "";
+  position: absolute;
+  inset: -4rem -9rem;
+  background: radial-gradient(closest-side, rgb(8 1 3 / 0.7), rgb(8 1 3 / 0.55) 55%, transparent);
+  pointer-events: none;
+}
+
+h1,
+form {
+  position: relative;
 }
 
 h1 {
-  margin: 0 0 1.5rem;
-  font-size: 2.5rem;
-  letter-spacing: -0.03em;
+  margin: 0 0 2.25rem;
+  font-size: clamp(4.5rem, 16vw, 8rem);
+  font-weight: 500;
+  line-height: 0.8;
+  letter-spacing: -0.045em;
+  text-align: center;
 }
 
 label {
   display: block;
-  margin-bottom: 0.4rem;
+  color: var(--ash);
 }
 
 textarea,
 select {
   box-sizing: border-box;
   width: 100%;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: var(--field);
-  color: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--bone);
   font: inherit;
 }
 
 textarea {
+  padding: 0.4rem 0 0.8rem;
+  font-size: clamp(1.6rem, 4.4vw, 2.1rem);
+  line-height: 1.25;
   resize: vertical;
+  field-sizing: content;
+  min-height: 3lh;
+  max-height: 50svh;
+}
+
+select {
+  height: 2.75rem;
+  padding: 0;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+option,
+optgroup {
+  background: #1a0508;
+  color: var(--bone);
+}
+
+textarea:hover,
+select:hover {
+  border-color: var(--bone);
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: 1.25rem;
-  margin: 1.25rem 0;
+  gap: 1.5rem 2.5rem;
+  margin: 1.75rem 0 2.25rem;
 }
 
 .field {
   flex: 1 1 14rem;
 }
 
+output {
+  color: var(--bone);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
 input[type="range"] {
+  appearance: none;
   width: 100%;
   height: 2.75rem;
   margin: 0;
-  accent-color: var(--accent);
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+  cursor: pointer;
+}
+
+/* the handle is a drop of blood. */
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 0 50% 50%;
+  background: radial-gradient(circle at 62% 68%, #ff7a72 0 8%, var(--bright) 22%, #6d0710);
+  rotate: 45deg;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 0;
+  border-radius: 0 50% 50%;
+  background: radial-gradient(circle at 62% 68%, #ff7a72 0 8%, var(--bright) 22%, #6d0710);
+  rotate: 45deg;
 }
 
 button {
-  min-width: 8rem;
-  padding: 0.75rem 1.5rem;
+  display: block;
+  min-width: 13rem;
+  margin: 0 auto;
+  padding: 0.55rem 2.5rem 0.7rem;
   border: 0;
-  border-radius: 0.5rem;
-  background: var(--accent);
-  color: #180305;
+  border-radius: 0.2rem;
+  background: var(--blood);
+  color: #fff3ec;
   font: inherit;
-  font-weight: 650;
+  font-size: 1.6rem;
   cursor: pointer;
+  transition: background 0.2s;
+}
+
+button:hover:enabled {
+  background: #bd1522;
+}
+
+button:active:enabled {
+  background: #7f0a14;
 }
 
 button:disabled {
@@ -82,7 +180,19 @@ button:disabled {
   cursor: default;
 }
 
+#status {
+  min-height: 1.4em;
+  margin: 1rem 0 0;
+  text-align: center;
+}
+
 :focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
+  outline: 2px solid var(--bone);
+  outline-offset: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
 }

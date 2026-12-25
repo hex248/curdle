@@ -16,6 +16,7 @@ blood build curdle.cli.main --opt s --lto full -o build/curdle
 if command -v bun >/dev/null; then
   blood build curdle.web --cdylib --target wasm32-unknown-unknown -o build/web/curdle.wasm
   bun build web/index.html --outdir build/web --minify
+  cp web/fonts/LICENSE-CORMORANT build/web/
 else
   echo "install bun to build the browser page too"
 fi
